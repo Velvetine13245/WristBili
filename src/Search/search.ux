@@ -104,6 +104,7 @@
 import router from '@system.router'
 import fetch from '@system.fetch'
 import storage from '@system.storage'
+import cache from '../common/scripts/cachestore'
 
 export default {
   private: {
@@ -147,12 +148,10 @@ export default {
     h6Show: false, h6: '',
     h7Show: false, h7: '',
     h8Show: false, h8: '',
+    cacheBypass: false
   },
   onInit() {
-    var self = this
-    this.cursorTimer = setInterval(function() {
-      self.showCursor = !self.showCursor
-    }, 600)
+    this.startCursorTimer()
     this.loadHistory()
     if (this.keyword && this.keyword.length > 0) {
       this.status = '来自热搜：' + this.keyword
@@ -160,6 +159,24 @@ export default {
     }
   },
   onShow() {
+    this.startCursorTimer()
+  },
+  onHide() {
+    this.stopCursorTimer()
+    this.stopSpinner()
+  },
+  startCursorTimer() {
+    if (this.cursorTimer) return
+    var self = this
+    this.cursorTimer = setInterval(function() {
+      self.showCursor = !self.showCursor
+    }, 600)
+  },
+  stopCursorTimer() {
+    if (this.cursorTimer) {
+      clearInterval(this.cursorTimer)
+      this.cursorTimer = null
+    }
   },
   onInputComplete(evt) {
     var content = evt.detail.content || ''
@@ -371,6 +388,64 @@ export default {
   },
   trySearch(kw, header, index) {
     var self = this
+    var cacheKey = 'search_' + this.searchType + '_' + kw + '_' + index
+    if (!this.cacheBypass) {
+      cache.get(cacheKey, function(cached) {
+        if (cached && cached.length > 0) {
+          self.applySearchResult(cached)
+          return
+        }
+        self.fetchSearch(kw, header, index, cacheKey)
+      })
+      return
+    }
+    this.fetchSearch(kw, header, index, cacheKey)
+  },
+  applySearchResult(list) {
+    if (this.searchType === 'up') {
+      this.applyUpResults(list)
+      this.status = '找到 ' + (list.length > 8 ? 8 : list.length) + ' 位UP主'
+    } else {
+      this.applyVideoResults(list)
+      this.status = '找到 ' + (list.length > 8 ? 8 : list.length) + ' 个视频'
+    }
+  },
+  compactVideoResults(list) {
+    var out = []
+    var max = list.length > 8 ? 8 : list.length
+    var i = 0
+    for (i = 0; i < max; i++) {
+      var item = list[i] || {}
+      out.push({
+        title: item.title || '',
+        bvid: item.bvid || '',
+        pic: item.pic || '',
+        play: item.play || 0,
+        view: item.view || 0,
+        video_review: item.video_review || 0,
+        stat: { view: item.stat && item.stat.view ? item.stat.view : 0 }
+      })
+    }
+    return out
+  },
+  compactUpResults(list) {
+    var out = []
+    var max = list.length > 8 ? 8 : list.length
+    var i = 0
+    for (i = 0; i < max; i++) {
+      var item = list[i] || {}
+      out.push({
+        uname: item.uname || '',
+        mid: item.mid || '',
+        fans: item.fans || 0,
+        face: item.face || '',
+        upic: item.upic || ''
+      })
+    }
+    return out
+  },
+  fetchSearch(kw, header, index, cacheKey) {
+    var self = this
     var names = this.searchType === 'up' ? ['UP主接口', '综合接口'] : ['视频接口', '综合接口']
     this.status = '正在使用' + names[index] + '搜索...'
     fetch.fetch({
@@ -385,8 +460,9 @@ export default {
         if (self.searchType === 'up') {
           var list = self.extractUpResults(data2)
           if (list && list.length > 0) {
-            self.applyUpResults(list)
-            self.status = '找到 ' + (list.length > 8 ? 8 : list.length) + ' 位UP主'
+            var compactUp = self.compactUpResults(list)
+            cache.set(cacheKey, compactUp, 5 * 60 * 1000)
+            self.applySearchResult(compactUp)
           } else if (index < 1) {
             self.status = '主接口无结果，切换备用接口...'
             self.trySearch(kw, header, index + 1)
@@ -396,8 +472,9 @@ export default {
         } else {
           var list = self.extractVideoResults(data2)
           if (list && list.length > 0) {
-            self.applyVideoResults(list)
-            self.status = '找到 ' + (list.length > 8 ? 8 : list.length) + ' 个视频'
+            var compactVideo = self.compactVideoResults(list)
+            cache.set(cacheKey, compactVideo, 5 * 60 * 1000)
+            self.applySearchResult(compactVideo)
           } else if (index < 1) {
             self.status = '主接口无结果，切换备用接口...'
             self.trySearch(kw, header, index + 1)
@@ -554,17 +631,12 @@ export default {
   openUp7() { this.openUp(7) },
   openUp8() { this.openUp(8) },
   back() {
-    if (this.cursorTimer) {
-      clearInterval(this.cursorTimer)
-      this.cursorTimer = null
-    }
+    this.stopCursorTimer()
+    this.stopSpinner()
     router.back()
   },
   onDestroy() {
-    if (this.cursorTimer) {
-      clearInterval(this.cursorTimer)
-      this.cursorTimer = null
-    }
+    this.stopCursorTimer()
     this.stopSpinner()
   }
 }

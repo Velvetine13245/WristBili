@@ -1,23 +1,28 @@
 <template>
-  <div class="page">
-    <div class="header">
+  <div class="page {{watchMode ? 'page-watch' : ''}}">
+    <div class="header" if="{{!watchMode}}">
       <image class="back-icon" src="/common/images/icon_back.jpg" onclick="back" />
       <text class="header-title">直播</text>
     </div>
 
-    <div class="cover-wrap">
-      <image class="cover-img" src="{{coverPic}}" />
+    <div class="cover-wrap" if="{{!watchMode}}">
+      <image class="cover-img" src="{{displayPic}}" />
       <text class="live-badge">LIVE</text>
+      <text class="frame-tip" if="{{frameTip}}">{{frameTip}}</text>
+      <div class="cover-btns">
+        <text class="cover-btn" if="{{liveFrame && liveStatus === 1}}" onclick="toggleFrameMode">{{frameToggleText}}</text>
+        <text class="cover-btn" if="{{showRetry}}" onclick="retryLive">重试</text>
+      </div>
     </div>
 
-    <text class="title">{{title}}</text>
+    <text class="title" if="{{!watchMode}}">{{title}}</text>
 
-    <div class="up-row" onclick="openUpHome">
+    <div class="up-row" if="{{!watchMode}}" onclick="openUpHome">
       <image class="up-face" src="{{upFace}}" />
       <text class="up-name">{{uname}}</text>
     </div>
 
-    <div class="stats">
+    <div class="stats" if="{{!watchMode}}">
       <div class="stat-item">
         <text class="stat-num">{{onlineText}}</text>
         <text class="stat-label">实时观看</text>
@@ -28,9 +33,9 @@
       </div>
     </div>
 
-    <div class="actions">
-      <div class="action-btn" onclick="openInBrowser">
-        <text class="action-text">前往直播间</text>
+    <div class="actions" if="{{!watchMode}}">
+      <div class="action-btn" onclick="enterWatch">
+        <text class="action-text">在手环上看</text>
       </div>
       <div class="action-btn qr-btn" onclick="showQrCode">
         <image class="action-icon" src="/common/images/vid_watchonphone.png" />
@@ -38,13 +43,43 @@
       </div>
     </div>
 
-    <text class="note">{{note}}</text>
+    <text class="note" if="{{!watchMode}}">{{note}}</text>
+    <text class="live-link" if="{{!watchMode && roomId}}" onclick="openInBrowser">直播间地址 live.bilibili.com/{{roomId}}</text>
+
+    <div class="tip-mask" if="{{showBrowserTip && !watchMode}}">
+      <div class="tip-card">
+        <text class="tip-title">手环上没有浏览器</text>
+        <text class="tip-url">live.bilibili.com/{{roomId}}</text>
+        <text class="tip-hint">用手机浏览器打开这个地址看直播</text>
+        <text class="tip-ok" onclick="closeBrowserTip">知道了</text>
+      </div>
+    </div>
+
+    <div class="watch-layer" if="{{watchMode}}">
+      <image class="watch-img" src="{{displayPic}}" onclick="exitWatch" />
+      <div class="watch-top" onclick="exitWatch">
+        <image class="watch-back-icon" src="/common/images/icon_back.jpg" />
+        <text class="watch-top-title">返回</text>
+      </div>
+      <div class="watch-status">
+        <text class="watch-title">{{title}}</text>
+        <text class="watch-up" if="{{uname}}">{{uname}}</text>
+        <text class="watch-tip">{{watchTip}}</text>
+        <text class="watch-sub" if="{{watchSubTip}}">{{watchSubTip}}</text>
+        <div class="watch-retry" if="{{watchShowRetry}}" onclick="retryWatch">
+          <text class="watch-retry-text">重试</text>
+        </div>
+        <text class="watch-exit" onclick="exitWatch">点击画面或按返回键退出</text>
+      </div>
+    </div>
   </div>
 </template>
 
 <script>
 import router from '@system.router'
-import fetch from '@system.fetch'
+import storage from '@system.storage'
+import fetchBridge from '../common/scripts/fetchbridge'
+import serverutil from '../common/scripts/serverutil'
 
 export default {
   private: {
@@ -52,98 +87,683 @@ export default {
     title: '直播间',
     uname: '主播',
     coverPic: '/common/images/icon.png',
+    displayPic: '/common/images/icon.png',
+    liveFrame: '',
+    frameMode: 'cover',
+    frameToggleText: '看画面',
+    frameTip: '',
+    liveStatus: 0,
+    manualCover: false,
+    hasLoaded: false,
+    pageHidden: false,
+    infoLoading: false,
+    pollFailCount: 0,
+    showRetry: false,
     onlineText: '0',
     likeText: '0',
     note: '正在获取直播间信息...',
     areaName: '',
     loadRetry: 0,
     upFace: '/common/images/icon.png',
-    upUid: ''
+    upUid: '',
+    retryTimer: null,
+    pollTimer: null,
+    showBrowserTip: false,
+    serverAddr: '',
+    watchMode: false,
+    watchSource: 'none',
+    watchTip: '',
+    watchSubTip: '',
+    watchShowRetry: false,
+    watchFrameUrl: '',
+    watchServerSeq: 0,
+    watchServerTimer: null,
+    watchKeyframeTimer: null,
+    watchServerBusy: false,
+    watchServerFailCount: 0,
+    watchServerStartAt: 0,
+    watchNotice: '',
+    watchForceRetry: false,
+    watchFrameIntervalSec: 300,
+    watchKeyframeStamp: 0
   },
   onInit() {
     if (this.title === '') {
       this.title = '直播间'
     }
-    this.loadLiveInfo()
+    this.loadServerAddr()
+    this.loadLiveInfo(false)
   },
   onShow() {
-  },
-  loadLiveInfo() {
-    var self = this
-    if (!this.roomId) {
-      this.note = '缺少房间号'
+    this.pageHidden = false
+    this.loadServerAddr()
+    if (!this.roomId) return
+    if (this.watchMode) {
+      if (this.watchSource === 'server' && this.serverAddr) {
+        this.startServerWatch()
+      } else {
+        this.startKeyframeWatch(this.watchNotice || '')
+      }
       return
     }
-    this.note = '正在获取直播间信息...'
-    fetch.fetch({
-      url: 'https://api.live.bilibili.com/room/v1/Room/get_info?room_id=' + this.roomId,
-      header: { 'User-Agent': 'Mozilla/5.0', 'Referer': 'https://live.bilibili.com/' },
-      responseType: 'json',
-      timeout: 30000,
-      success: function(res) {
-        var data = res.data
-        if (typeof data === 'string') {
-          data = JSON.parse(data)
-        }
-        if (data && data.data) {
-          var d = data.data
-          self.loadRetry = 0
-          self.title = d.title || self.title
-          self.uname = d.uname || self.uname
-          self.areaName = d.area_name || ''
-          self.upUid = d.uid ? '' + d.uid : ''
-          var online = d.online || 0
-          if (online > 10000) {
-            self.onlineText = (online / 10000).toFixed(1) + '万'
-          } else {
-            self.onlineText = '' + online
-          }
-          var attention = d.attention || 0
-          if (attention > 10000) {
-            self.likeText = (attention / 10000).toFixed(1) + '万'
-          } else {
-            self.likeText = '' + attention
-          }
-          var pic = d.user_cover || d.keyframe || self.coverPic
-          if (pic.indexOf('http') !== 0 && pic.indexOf('//') === 0) {
-            pic = 'https:' + pic
-          }
-          if (pic.indexOf('hdslb.com') > 0 || pic.indexOf('biliimg.com') > 0) {
-            pic = pic + '@312w_176h_1e_1c.jpg'
-          }
-          self.coverPic = pic
-          var face = d.face || d.user_cover || self.coverPic
-          if (face.indexOf('http') !== 0 && face.indexOf('//') === 0) {
-            face = 'https:' + face
-          }
-          if (face.indexOf('hdslb.com') > 0 || face.indexOf('biliimg.com') > 0) {
-            face = face + '@24w_24h_1e_1c.jpg'
-          }
-          self.upFace = face
-          self.note = d.live_status === 1 ? '正在直播中 · ' + self.areaName : '未开播'
-        } else {
-          self.onLiveLoadFail()
-        }
+    if (!this.hasLoaded) {
+      this.loadLiveInfo(false)
+    } else {
+      this.startLivePoll()
+    }
+  },
+  onHide() {
+    this.pageHidden = true
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+    this.stopLivePoll()
+    this.stopWatchTimers()
+    if (this.watchMode && this.watchSource === 'server') {
+      this.stopServerSession()
+    }
+  },
+  onDestroy() {
+    this.pageHidden = true
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+    this.stopLivePoll()
+    this.stopWatchTimers()
+    if (this.watchMode && this.watchSource === 'server') {
+      this.stopServerSession()
+    }
+  },
+  loadServerAddr() {
+    var self = this
+    storage.get({
+      key: 'bili_server_addr',
+      success: function(data) {
+        self.serverAddr = data || ''
       },
       fail: function() {
-        self.onLiveLoadFail()
+        self.serverAddr = ''
       }
     })
   },
-  onLiveLoadFail() {
+  normalizeImage(url, suffix) {
+    if (!url) return ''
+    if (url.indexOf('http') !== 0 && url.indexOf('//') === 0) {
+      url = 'https:' + url
+    }
+    if (url.indexOf('http://') === 0 && (url.indexOf('hdslb.com') > 0 || url.indexOf('biliimg.com') > 0)) {
+      url = 'https://' + url.substring(7)
+    }
+    if (url.indexOf('@') > 0) {
+      url = url.split('@')[0]
+    }
+    if (suffix && (url.indexOf('hdslb.com') > 0 || url.indexOf('biliimg.com') > 0)) {
+      url = url + '@' + suffix
+    }
+    return url
+  },
+  parseJsonData(data) {
+    if (typeof data !== 'string') {
+      return data
+    }
+    try {
+      return JSON.parse(data)
+    } catch (e) {
+      return null
+    }
+  },
+  parseKeyframeStamp(url) {
+    if (!url) return 0
+    var m = /keyframe(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(url)
+    if (!m) return 0
+    var now = new Date()
+    var year = now.getFullYear()
+    var month = parseInt(m[1], 10) - 1
+    var day = parseInt(m[2], 10)
+    var hour = parseInt(m[3], 10)
+    var minute = parseInt(m[4], 10)
+    var second = parseInt(m[5], 10)
+    var t = new Date(year, month, day, hour, minute, second).getTime()
+    if (t > now.getTime() + 2 * 24 * 3600 * 1000) {
+      t = new Date(year - 1, month, day, hour, minute, second).getTime()
+    }
+    return isNaN(t) ? 0 : t
+  },
+  stopLivePoll() {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer)
+      this.pollTimer = null
+    }
+  },
+  stopWatchKeyframeTimer() {
+    if (this.watchKeyframeTimer) {
+      clearInterval(this.watchKeyframeTimer)
+      this.watchKeyframeTimer = null
+    }
+  },
+  stopWatchServerTimer() {
+    if (this.watchServerTimer) {
+      clearTimeout(this.watchServerTimer)
+      this.watchServerTimer = null
+    }
+  },
+  stopWatchTimers() {
+    this.stopWatchKeyframeTimer()
+    this.stopWatchServerTimer()
+    this.watchServerBusy = false
+  },
+  startLivePoll() {
+    var self = this
+    this.stopLivePoll()
+    if (this.pageHidden || !this.roomId) return
+    if (this.watchMode) return
+    var interval = this.liveStatus === 1 ? 8000 : 15000
+    this.pollTimer = setInterval(function() {
+      self.loadLiveInfo(true)
+    }, interval)
+  },
+  loadLiveInfo(isPoll) {
+    var self = this
+    if (!this.roomId) {
+      this.note = '缺少房间号'
+      this.showRetry = false
+      if (this.watchMode) {
+        this.watchTip = '缺少房间号，无法观看直播'
+        this.watchSubTip = '请返回重试'
+        this.watchShowRetry = true
+      }
+      return
+    }
+    if (this.infoLoading) return
+    if (isPoll !== true) {
+      this.note = '正在获取直播间信息...'
+      this.showRetry = false
+    }
+    this.infoLoading = true
+    fetchBridge.fetch({
+      url: 'https://api.live.bilibili.com/room/v1/Room/get_info?room_id=' + this.roomId,
+      header: { 'User-Agent': 'Mozilla/5.0', 'Referer': 'https://live.bilibili.com/' },
+      responseType: 'json',
+      timeout: isPoll === true ? 10000 : 30000,
+      success: function(res) {
+        self.infoLoading = false
+        var data = self.parseJsonData(res.data)
+        if (data && data.data) {
+          self.applyLiveInfo(data.data)
+        } else {
+          self.onLiveLoadFail(isPoll)
+        }
+      },
+      fail: function() {
+        self.infoLoading = false
+        self.onLiveLoadFail(isPoll)
+      }
+    })
+  },
+  applyLiveInfo(d) {
+    this.loadRetry = 0
+    this.pollFailCount = 0
+    this.hasLoaded = true
+    this.showRetry = false
+    this.title = d.title || this.title
+    this.uname = d.uname || this.uname
+    this.areaName = d.area_name || ''
+    this.upUid = d.uid ? '' + d.uid : ''
+    this.liveStatus = d.live_status || 0
+    var online = d.online || 0
+    if (online > 10000) {
+      this.onlineText = (online / 10000).toFixed(1) + '万'
+    } else {
+      this.onlineText = '' + online
+    }
+    var attention = d.attention || 0
+    if (attention > 10000) {
+      this.likeText = (attention / 10000).toFixed(1) + '万'
+    } else {
+      this.likeText = '' + attention
+    }
+    var cover = this.normalizeImage(d.user_cover || d.cover_from_user || d.cover || '', '312w_176h_1e_1c.jpg')
+    if (cover) {
+      this.coverPic = cover
+    }
+    var keyframe = this.normalizeImage(d.keyframe || '', '312w_176h_1e_1c.jpg')
+    var frameChanged = false
+    if (keyframe) {
+      if (keyframe !== this.liveFrame) {
+        frameChanged = true
+        this.liveFrame = keyframe
+      }
+    }
+    if (this.liveStatus === 1) {
+      this.note = '正在直播中 · ' + this.areaName
+    } else {
+      this.note = '未开播 · 显示直播间封面'
+    }
+    this.refreshDisplayPic()
+    var face = this.normalizeImage(d.face || d.user_cover || '', '24w_24h_1e_1c.jpg')
+    if (face) {
+      this.upFace = face
+    }
+    if (this.watchMode && this.watchSource === 'keyframe' && frameChanged) {
+      var stamp = this.parseKeyframeStamp(keyframe)
+      if (this.watchKeyframeStamp > 0 && stamp > this.watchKeyframeStamp) {
+        var diffSec = Math.round((stamp - this.watchKeyframeStamp) / 1000)
+        if (diffSec >= 10 && diffSec <= 3600) {
+          this.watchFrameIntervalSec = diffSec
+        }
+      }
+      if (stamp > 0) {
+        this.watchKeyframeStamp = stamp
+      }
+    }
+    if (this.watchMode) {
+      if (this.watchSource === 'keyframe') {
+        this.updateWatchKeyframeTip()
+        if (!this.pageHidden) {
+          this.startWatchKeyframeTimer()
+        }
+      }
+    } else if (!this.pageHidden) {
+      this.startLivePoll()
+    }
+  },
+  refreshDisplayPic() {
+    var cover = this.coverPic || '/common/images/icon.png'
+    if (this.watchMode) {
+      if (this.watchSource === 'server' && this.watchFrameUrl) {
+        this.displayPic = this.watchFrameUrl
+        return
+      }
+      if (this.liveStatus === 1 && this.liveFrame) {
+        this.frameMode = 'keyframe'
+        this.frameToggleText = '看封面'
+        this.displayPic = this.liveFrame
+        this.frameTip = '直播关键帧'
+        return
+      }
+      this.frameMode = 'cover'
+      this.frameToggleText = '看画面'
+      this.displayPic = cover
+      if (this.liveStatus === 1) {
+        this.frameTip = '直播中 · 暂无实时画面'
+      } else {
+        this.frameTip = '直播间封面'
+      }
+      return
+    }
+    if (this.liveStatus === 1 && this.liveFrame && !this.manualCover) {
+      this.frameMode = 'keyframe'
+      this.frameToggleText = '看封面'
+      this.displayPic = this.liveFrame
+      this.frameTip = '直播关键帧'
+    } else {
+      this.frameMode = 'cover'
+      this.frameToggleText = '看画面'
+      this.displayPic = cover
+      if (this.liveStatus === 1) {
+        this.frameTip = this.liveFrame ? '直播间封面' : '直播中 · 暂无实时画面'
+      } else {
+        this.frameTip = '直播间封面'
+      }
+    }
+  },
+  toggleFrameMode() {
+    if (!this.liveFrame || this.liveStatus !== 1) return
+    this.manualCover = !this.manualCover
+    this.refreshDisplayPic()
+  },
+  retryLive() {
+    if (!this.roomId) return
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+    this.stopLivePoll()
+    this.loadRetry = 0
+    this.pollFailCount = 0
+    this.showRetry = false
+    this.manualCover = false
+    this.loadLiveInfo(false)
+  },
+  onLiveLoadFail(isPoll) {
+    if (isPoll === true) {
+      this.pollFailCount = this.pollFailCount + 1
+      this.showRetry = true
+      if (this.pollFailCount >= 3) {
+        this.stopLivePoll()
+        this.note = '直播状态刷新失败，已暂停刷新，点击重试'
+      } else {
+        this.note = '直播状态刷新失败，稍后自动重试'
+      }
+      if (this.watchMode && this.watchSource === 'keyframe') {
+        this.watchShowRetry = true
+        if (this.pollFailCount >= 3) {
+          this.stopWatchKeyframeTimer()
+          this.watchTip = '直播画面刷新失败，已暂停刷新'
+          this.watchSubTip = '点击重试重新获取画面'
+        } else {
+          this.watchTip = '直播画面刷新失败，正在自动重试...'
+          this.watchSubTip = '点击画面或按返回键退出'
+        }
+      }
+      return
+    }
     this.loadRetry = this.loadRetry + 1
     if (this.loadRetry <= 2) {
       this.note = '重试获取中(' + this.loadRetry + ')...'
+      if (this.watchMode && this.watchSource === 'keyframe') {
+        this.watchTip = '正在重试获取直播信息(' + this.loadRetry + ')...'
+        this.watchSubTip = '点击画面或按返回键退出'
+        this.watchShowRetry = false
+      }
       var self = this
-      setTimeout(function() {
-        self.loadLiveInfo()
+      if (this.retryTimer) {
+        clearTimeout(this.retryTimer)
+      }
+      this.retryTimer = setTimeout(function() {
+        self.retryTimer = null
+        self.loadLiveInfo(false)
       }, 3000)
     } else {
-      this.note = '获取直播间信息失败，请重试'
+      this.note = '获取直播间信息失败，请点击重试'
+      this.showRetry = true
+      this.refreshDisplayPic()
+      if (this.watchMode && this.watchSource === 'keyframe') {
+        this.stopWatchKeyframeTimer()
+        this.watchTip = '获取直播信息失败，请点击重试'
+        this.watchSubTip = '点击重试重新获取画面'
+        this.watchShowRetry = true
+      }
+    }
+  },
+  updateWatchKeyframeTip(notice) {
+    var tipNotice = notice !== undefined ? notice : this.watchNotice
+    if (!this.hasLoaded) {
+      this.watchShowRetry = false
+      this.watchTip = '正在获取直播画面...'
+      this.watchSubTip = tipNotice ? (tipNotice + ' · 点击画面或按返回键退出') : '点击画面或按返回键退出'
+      return
+    }
+    if (this.liveStatus !== 1) {
+      this.watchShowRetry = true
+      this.watchTip = '主播未开播 · 暂无实时画面'
+      this.watchSubTip = tipNotice ? (tipNotice + ' · 点重试或退出') : '点击重试重新获取状态'
+      return
+    }
+    if (!this.liveFrame) {
+      this.watchShowRetry = true
+      this.watchTip = '直播中 · 暂无实时画面'
+      this.watchSubTip = '画面获取失败，请点击重试'
+      return
+    }
+    var sec = this.watchFrameIntervalSec || 300
+    this.watchTip = '实时画面约 ' + sec + ' 秒更新（B站关键帧）'
+    this.watchSubTip = tipNotice ? (tipNotice + ' · 点击画面或按返回键退出') : '点击画面或按返回键退出'
+    this.watchShowRetry = tipNotice ? true : false
+  },
+  enterWatch() {
+    this.showBrowserTip = false
+    this.stopLivePoll()
+    this.stopWatchTimers()
+    if (!this.roomId) {
+      this.watchMode = true
+      this.watchSource = 'none'
+      this.watchNotice = ''
+      this.watchFrameUrl = ''
+      this.watchShowRetry = true
+      this.watchTip = '缺少房间号，无法观看直播'
+      this.watchSubTip = '请返回重试'
+      this.refreshDisplayPic()
+      return
+    }
+    this.watchMode = true
+    this.watchSource = 'none'
+    this.watchNotice = ''
+    this.watchFrameUrl = ''
+    this.watchServerSeq = 0
+    this.watchServerFailCount = 0
+    this.watchServerBusy = false
+    this.watchForceRetry = false
+    this.watchShowRetry = false
+    this.watchFrameIntervalSec = 300
+    this.watchKeyframeStamp = 0
+    this.watchTip = '正在进入手环看直播...'
+    this.watchSubTip = '点击画面或按返回键退出'
+    this.refreshDisplayPic()
+    if (this.serverAddr) {
+      this.startServerWatch()
+    } else {
+      this.startKeyframeWatch('')
+    }
+  },
+  startKeyframeWatch(notice) {
+    this.stopWatchServerTimer()
+    this.stopWatchKeyframeTimer()
+    this.stopLivePoll()
+    this.watchSource = 'keyframe'
+    this.watchFrameUrl = ''
+    this.watchServerSeq = 0
+    this.watchServerBusy = false
+    this.watchNotice = notice || ''
+    this.watchShowRetry = false
+    this.watchKeyframeStamp = this.parseKeyframeStamp(this.liveFrame) || 0
+    this.refreshDisplayPic()
+    this.updateWatchKeyframeTip(notice || '')
+    if (!this.roomId) {
+      return
+    }
+    if (!this.hasLoaded) {
+      this.loadLiveInfo(false)
+    } else if (!this.pageHidden) {
+      this.loadLiveInfo(true)
+    }
+    if (!this.pageHidden) {
+      this.startWatchKeyframeTimer()
+    }
+  },
+  startWatchKeyframeTimer() {
+    if (this.watchKeyframeTimer) return
+    if (this.pageHidden || !this.watchMode || this.watchSource !== 'keyframe' || !this.roomId) return
+    var self = this
+    this.watchKeyframeTimer = setInterval(function() {
+      if (!self.pageHidden && self.watchMode && self.watchSource === 'keyframe') {
+        self.loadLiveInfo(true)
+      }
+    }, 3000)
+  },
+  startServerWatch() {
+    this.stopWatchKeyframeTimer()
+    this.stopWatchServerTimer()
+    this.stopLivePoll()
+    this.watchSource = 'server'
+    this.watchNotice = ''
+    this.watchFrameUrl = ''
+    this.watchServerSeq = 0
+    this.watchServerFailCount = 0
+    this.watchServerBusy = false
+    this.watchServerStartAt = Date.now()
+    this.watchShowRetry = false
+    this.watchTip = '正在连接服务器获取实时画面...'
+    this.watchSubTip = '点击画面或按返回键退出'
+    this.refreshDisplayPic()
+    if (!this.roomId || this.pageHidden) return
+    if (!this.hasLoaded) {
+      this.loadLiveInfo(false)
+    } else {
+      this.loadLiveInfo(true)
+    }
+    this.pollServerLive()
+  },
+  scheduleServerWatchPoll(delay) {
+    if (this.pageHidden || !this.watchMode || this.watchSource !== 'server' || !this.roomId) return
+    var self = this
+    this.stopWatchServerTimer()
+    this.watchServerTimer = setTimeout(function() {
+      self.watchServerTimer = null
+      self.pollServerLive()
+    }, delay)
+  },
+  pollServerLive() {
+    var self = this
+    if (this.pageHidden || !this.watchMode || this.watchSource !== 'server' || !this.roomId) return
+    if (this.watchServerBusy) {
+      this.scheduleServerWatchPoll(200)
+      return
+    }
+    this.watchServerBusy = true
+    var path = '/api/live/status?room_id=' + encodeURIComponent(this.roomId) + '&fps=3&t=' + Date.now()
+    if (this.watchForceRetry) {
+      path = path + '&force=1'
+      this.watchForceRetry = false
+    }
+    fetchBridge.fetch({
+      url: serverutil.buildUrl(this.serverAddr, path),
+      responseType: 'json',
+      timeout: 5000,
+      success: function(res) {
+        self.watchServerBusy = false
+        if (!self.watchMode || self.watchSource !== 'server') return
+        var data = serverutil.parseJson(res.data)
+        if (!data || !data.status) {
+          self.onServerLiveFail('服务器返回格式异常')
+          return
+        }
+        self.watchServerFailCount = 0
+        if (data.status === 'streaming' && data.frameUrl) {
+          var seq = data.seq || 0
+          if (seq !== self.watchServerSeq || !self.watchFrameUrl) {
+            var frameUrl = serverutil.buildUrl(self.serverAddr, data.frameUrl)
+            self.watchServerSeq = seq
+            self.watchFrameUrl = frameUrl
+            var fps = data.fps || 3
+            self.watchTip = '实时画面（服务器）约 ' + fps + ' 帧/秒'
+            self.watchSubTip = '点击画面或按返回键退出'
+            self.watchShowRetry = false
+            self.watchNotice = ''
+            self.refreshDisplayPic()
+          }
+          self.scheduleServerWatchPoll(330)
+        } else if (data.status === 'starting') {
+          if (Date.now() - self.watchServerStartAt > 20000) {
+            self.fallbackToKeyframe('服务器取流超时，已回退B站关键帧')
+            return
+          }
+          self.watchShowRetry = false
+          self.watchTip = '服务器正在获取直播流...'
+          self.watchSubTip = '点击画面或按返回键退出'
+          self.refreshDisplayPic()
+          self.scheduleServerWatchPoll(300)
+        } else if (data.status === 'offline') {
+          self.watchFrameUrl = ''
+          self.watchTip = '主播未开播 · 暂无实时画面'
+          self.watchSubTip = '可点重试；点击画面或按返回键退出'
+          self.watchShowRetry = true
+          self.refreshDisplayPic()
+          self.scheduleServerWatchPoll(2000)
+        } else {
+          var errMsg = data.error ? ('：' + data.error) : ''
+          self.watchTip = '服务器获取直播画面失败' + errMsg
+          self.watchSubTip = '点击重试或退出'
+          self.watchShowRetry = true
+          self.fallbackToKeyframe('服务器取画面失败，已回退B站关键帧')
+        }
+      },
+      fail: function() {
+        self.watchServerBusy = false
+        if (!self.watchMode || self.watchSource !== 'server') return
+        self.onServerLiveFail('无法连接服务器')
+      }
+    })
+  },
+  onServerLiveFail(reason) {
+    this.watchServerFailCount = this.watchServerFailCount + 1
+    if (this.watchServerFailCount >= 2) {
+      this.fallbackToKeyframe(reason + '，已回退B站关键帧')
+      return
+    }
+    this.watchTip = reason + '，正在重试...'
+    this.watchSubTip = '点击画面或按返回键退出'
+    this.scheduleServerWatchPoll(500)
+  },
+  fallbackToKeyframe(notice) {
+    this.stopWatchServerTimer()
+    this.watchServerBusy = false
+    this.watchFrameUrl = ''
+    this.watchServerSeq = 0
+    this.stopServerSession()
+    this.startKeyframeWatch(notice || '')
+  },
+  stopServerSession() {
+    if (!this.serverAddr || !this.roomId) return
+    var url = serverutil.buildUrl(this.serverAddr, '/api/live/stop?room_id=' + encodeURIComponent(this.roomId))
+    try {
+      fetchBridge.fetch({
+        url: url,
+        responseType: 'json',
+        timeout: 2000,
+        success: function() {},
+        fail: function() {}
+      })
+    } catch (e) {}
+  },
+  retryWatch() {
+    if (!this.roomId) {
+      this.watchTip = '缺少房间号，无法观看直播'
+      this.watchSubTip = '请返回重试'
+      this.watchShowRetry = true
+      this.loadLiveInfo(false)
+      return
+    }
+    this.stopWatchTimers()
+    this.stopLivePoll()
+    this.loadRetry = 0
+    this.pollFailCount = 0
+    this.showRetry = false
+    this.watchFrameUrl = ''
+    this.watchServerSeq = 0
+    this.watchServerFailCount = 0
+    this.watchNotice = ''
+    this.watchShowRetry = false
+    if (this.serverAddr) {
+      this.watchForceRetry = true
+      this.startServerWatch()
+    } else {
+      this.startKeyframeWatch('')
+    }
+  },
+  exitWatch() {
+    if (!this.watchMode) return
+    var fromServer = this.watchSource === 'server'
+    this.stopWatchTimers()
+    this.stopLivePoll()
+    if (fromServer) {
+      this.stopServerSession()
+    }
+    this.watchMode = false
+    this.watchSource = 'none'
+    this.watchNotice = ''
+    this.watchFrameUrl = ''
+    this.watchServerSeq = 0
+    this.watchShowRetry = false
+    this.watchForceRetry = false
+    this.watchTip = ''
+    this.watchSubTip = ''
+    this.refreshDisplayPic()
+    if (!this.pageHidden && this.roomId) {
+      this.startLivePoll()
     }
   },
   openInBrowser() {
-    this.note = '请在手环浏览器中打开: live.bilibili.com/' + this.roomId
+    if (!this.roomId) {
+      this.note = '房间号尚未加载完成'
+      return
+    }
+    this.showBrowserTip = true
+  },
+  closeBrowserTip() {
+    this.showBrowserTip = false
   },
   openUpHome() {
     if (!this.upUid) {
@@ -160,7 +780,18 @@ export default {
     router.push({ uri: '/watchonphone', params: { type: 'live', id: this.roomId } })
   },
   back() {
+    if (this.watchMode) {
+      this.exitWatch()
+      return
+    }
     router.back()
+  },
+  onBackPress() {
+    if (this.watchMode) {
+      this.exitWatch()
+      return true
+    }
+    return false
   }
 }
 </script>
@@ -176,7 +807,11 @@ export default {
   background-position: center -1px;
   background-repeat: no-repeat;
   padding: 4px 12px;
-
+  position: relative;
+}
+.page-watch {
+  min-height: 480px;
+  background-image: none;
 }
 .header {
   width: 312px;
@@ -225,6 +860,34 @@ export default {
   background-color: #fb7299;
   border-radius: 8px;
   padding: 2px 8px;
+}
+.frame-tip {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  color: #ffffff;
+  font-size: 9px;
+  background-color: rgba(0,0,0,0.55);
+  border-radius: 8px;
+  padding: 2px 8px;
+}
+.cover-btns {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  flex-direction: row;
+  align-items: center;
+}
+.cover-btn {
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: bold;
+  background-color: rgba(0,0,0,0.6);
+  border-width: 1px;
+  border-color: rgba(255,255,255,0.25);
+  border-radius: 8px;
+  padding: 2px 8px;
+  margin-left: 6px;
 }
 .title {
   width: 312px;
@@ -310,5 +973,152 @@ export default {
   font-size: 9px;
   text-align: center;
   margin-top: 10px;
+}
+.live-link {
+  color: rgba(251,114,153,0.75);
+  font-size: 9px;
+  text-align: center;
+  margin-top: 4px;
+}
+.tip-mask {
+  position: absolute;
+  left: 0px;
+  top: 120px;
+  width: 336px;
+  flex-direction: column;
+  align-items: center;
+}
+.tip-card {
+  width: 280px;
+  flex-direction: column;
+  align-items: center;
+  background-color: rgba(20,20,20,0.96);
+  border-radius: 14px;
+  padding: 14px 12px;
+  border-width: 1px;
+  border-color: rgba(251,114,153,0.6);
+}
+.tip-title {
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: bold;
+}
+.tip-url {
+  color: #fb7299;
+  font-size: 12px;
+  margin-top: 8px;
+}
+.tip-hint {
+  color: rgba(255,255,255,0.6);
+  font-size: 10px;
+  margin-top: 6px;
+  text-align: center;
+}
+.tip-ok {
+  color: #ffffff;
+  font-size: 12px;
+  background-color: #fb7299;
+  border-radius: 12px;
+  padding: 4px 18px;
+  margin-top: 12px;
+}
+.watch-layer {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 336px;
+  height: 480px;
+  background-color: #000000;
+}
+.watch-img {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 336px;
+  height: 189px;
+  object-fit: cover;
+  background-color: #000000;
+}
+.watch-top {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  height: 28px;
+  flex-direction: row;
+  align-items: center;
+  background-color: rgba(0,0,0,0.55);
+  border-radius: 14px;
+  padding: 0px 10px 0px 4px;
+}
+.watch-back-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+}
+.watch-top-title {
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: bold;
+  margin-left: 4px;
+}
+.watch-status {
+  position: absolute;
+  left: 0px;
+  top: 205px;
+  width: 336px;
+  flex-direction: column;
+  align-items: center;
+  padding: 0px 16px;
+}
+.watch-title {
+  width: 304px;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: bold;
+  text-align: center;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.watch-up {
+  color: rgba(255,255,255,0.6);
+  font-size: 11px;
+  margin-top: 4px;
+}
+.watch-tip {
+  width: 304px;
+  color: #fb7299;
+  font-size: 12px;
+  font-weight: bold;
+  text-align: center;
+  margin-top: 12px;
+  lines: 3;
+}
+.watch-sub {
+  width: 304px;
+  color: rgba(255,255,255,0.65);
+  font-size: 10px;
+  text-align: center;
+  margin-top: 8px;
+  lines: 3;
+}
+.watch-retry {
+  height: 32px;
+  background-color: #fb7299;
+  border-radius: 16px;
+  justify-content: center;
+  align-items: center;
+  padding: 0px 24px;
+  margin-top: 12px;
+}
+.watch-retry-text {
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: bold;
+}
+.watch-exit {
+  color: rgba(255,255,255,0.4);
+  font-size: 10px;
+  text-align: center;
+  margin-top: 16px;
 }
 </style>

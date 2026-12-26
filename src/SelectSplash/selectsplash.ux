@@ -11,43 +11,43 @@
 
     <div class="list">
       <div class="splash-item" onclick="select1">
-        <image class="splash-thumb" src="/common/images/splash/splash_01.png" />
+        <image class="splash-thumb" src="/common/images/splash/splash_01.jpg" />
         <text class="splash-name {{s1Class}}">{{s1Name}}</text>
       </div>
       <div class="splash-item" onclick="select2">
-        <image class="splash-thumb" src="/common/images/splash/splash_02.png" />
+        <image class="splash-thumb" src="/common/images/splash/splash_02.jpg" />
         <text class="splash-name {{s2Class}}">{{s2Name}}</text>
       </div>
       <div class="splash-item" onclick="select3">
-        <image class="splash-thumb" src="/common/images/splash/splash_03.png" />
+        <image class="splash-thumb" src="/common/images/splash/splash_03.jpg" />
         <text class="splash-name {{s3Class}}">{{s3Name}}</text>
       </div>
       <div class="splash-item" onclick="select4">
-        <image class="splash-thumb" src="/common/images/splash/splash_04.png" />
+        <image class="splash-thumb" src="/common/images/splash/splash_04.jpg" />
         <text class="splash-name {{s4Class}}">{{s4Name}}</text>
       </div>
       <div class="splash-item" onclick="select5">
-        <image class="splash-thumb" src="/common/images/splash/splash_05.png" />
+        <image class="splash-thumb" src="/common/images/splash/splash_05.jpg" />
         <text class="splash-name {{s5Class}}">{{s5Name}}</text>
       </div>
       <div class="splash-item" onclick="select6">
-        <image class="splash-thumb" src="/common/images/splash/splash_06.png" />
+        <image class="splash-thumb" src="/common/images/splash/splash_06.jpg" />
         <text class="splash-name {{s6Class}}">{{s6Name}}</text>
       </div>
       <div class="splash-item" onclick="select7">
-        <image class="splash-thumb" src="/common/images/splash/splash_07.png" />
+        <image class="splash-thumb" src="/common/images/splash/splash_07.jpg" />
         <text class="splash-name {{s7Class}}">{{s7Name}}</text>
       </div>
       <div class="splash-item" onclick="select8">
-        <image class="splash-thumb" src="/common/images/splash/splash_08.png" />
+        <image class="splash-thumb" src="/common/images/splash/splash_08.jpg" />
         <text class="splash-name {{s8Class}}">{{s8Name}}</text>
       </div>
       <div class="splash-item" onclick="select9">
-        <image class="splash-thumb" src="/common/images/splash/splash_09.png" />
+        <image class="splash-thumb" src="/common/images/splash/splash_09.jpg" />
         <text class="splash-name {{s9Class}}">{{s9Name}}</text>
       </div>
       <div class="splash-item" onclick="select10">
-        <image class="splash-thumb" src="/common/images/splash/splash_10.png" />
+        <image class="splash-thumb" src="/common/images/splash/splash_10.jpg" />
         <text class="splash-name {{s10Class}}">{{s10Name}}</text>
       </div>
     </div>

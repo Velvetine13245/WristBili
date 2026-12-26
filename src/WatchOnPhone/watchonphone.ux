@@ -7,7 +7,12 @@
 
     <div class="qr-card">
       <text class="qr-title">{{qrTitle}}</text>
-      <image class="qr-img" src="{{qrUrl}}" />
+      <div class="qr-box" if="{{qrReady}}" style="width: {{qrSize}}px; height: {{qrSize}}px;">
+        <div class="qr-dot" for="{{dot in qrDots}}" style="left: {{dot.x}}px; top: {{dot.y}}px; width: {{dot.w}}px; height: {{dot.h}}px;"></div>
+      </div>
+      <div class="qr-placeholder" if="{{!qrReady}}">
+        <text class="qr-placeholder-text">正在生成二维码...</text>
+      </div>
       <text class="qr-hint">{{qrHint}}</text>
       <text class="qr-url">{{qrUrlText}}</text>
     </div>
@@ -18,12 +23,16 @@
 
 <script>
 import router from '@system.router'
+import qrgen from '../common/scripts/qrgen'
 
 export default {
   private: {
     pageTitle: '手机上看',
     qrTitle: '扫码观看',
     qrUrl: '',
+    qrDots: [],
+    qrSize: 0,
+    qrReady: false,
     qrUrlText: '',
     qrHint: '用手机扫描二维码即可观看',
     note: ''
@@ -44,9 +53,21 @@ export default {
       watchUrl = 'https://www.bilibili.com/video/' + id
     }
     this.qrUrlText = watchUrl
-    var encoded = encodeURIComponent(watchUrl)
-    this.qrUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=1&color=000000&bgcolor=ffffff&qzone=0&data=' + encoded
-    this.note = '二维码加载中...'
+    this.qrUrl = watchUrl
+    var result = null
+    try {
+      result = qrgen.encode(watchUrl, 160)
+    } catch (e) {
+      result = null
+    }
+    if (result && result.dots && result.dots.length > 0) {
+      this.qrSize = result.sizePx
+      this.qrDots = result.dots
+      this.qrReady = true
+      this.note = '二维码已在本地离线生成'
+    } else {
+      this.note = '二维码生成失败'
+    }
   },
   onShow() {
   },
@@ -103,11 +124,28 @@ export default {
   font-weight: bold;
   margin-bottom: 14px;
 }
-.qr-img {
+.qr-box {
+  position: relative;
+  background-color: #ffffff;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.qr-dot {
+  position: absolute;
+  background-color: #111111;
+}
+.qr-placeholder {
   width: 160px;
   height: 160px;
-  border-radius: 8px;
+  justify-content: center;
+  align-items: center;
   background-color: #ffffff;
+  border-radius: 8px;
+}
+.qr-placeholder-text {
+  color: #333333;
+  font-size: 12px;
+  text-align: center;
 }
 .qr-hint {
   color: rgba(255,255,255,0.5);

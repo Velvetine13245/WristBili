@@ -12,10 +12,33 @@ import brightness from '@system.brightness'
 export default {
   private: {
     timer: null,
+    timerStarted: 0,
+    pausedRemaining: 0,
+    navigated: false,
     splashReady: false,
-    splashSrc: '/common/images/splash/splash_01.png'
+    splashSrc: '/common/images/splash/splash_01.jpg'
   },
   onShow() {
+    if (this.pausedRemaining > 0 && !this.timer && !this.navigated) {
+      var self = this
+      var delay = this.pausedRemaining
+      this.pausedRemaining = 0
+      this.timerStarted = new Date().getTime()
+      this.timer = setTimeout(function() {
+        self.timer = null
+        self.navigated = true
+        router.replace({ uri: '/home' })
+      }, delay)
+    }
+  },
+  onHide() {
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+      var elapsed = new Date().getTime() - this.timerStarted
+      var remaining = 5000 - elapsed
+      this.pausedRemaining = remaining > 0 ? remaining : 500
+    }
   },
   onInit() {
     var self = this
@@ -34,8 +57,10 @@ export default {
       fail: function() {}
     })
     this.loadSplashImage()
+    this.timerStarted = new Date().getTime()
     this.timer = setTimeout(function() {
       self.timer = null
+      self.navigated = true
       router.replace({ uri: '/home' })
     }, 5000)
   },
@@ -48,11 +73,11 @@ export default {
         if (idx < 1 || idx > 10) {
           idx = 1
         }
-        self.splashSrc = '/common/images/splash/splash_' + (idx < 10 ? '0' + idx : idx) + '.png'
+        self.splashSrc = '/common/images/splash/splash_' + (idx < 10 ? '0' + idx : idx) + '.jpg'
         self.splashReady = true
       },
       fail: function() {
-        self.splashSrc = '/common/images/splash/splash_01.png'
+        self.splashSrc = '/common/images/splash/splash_01.jpg'
         self.splashReady = true
       }
     })

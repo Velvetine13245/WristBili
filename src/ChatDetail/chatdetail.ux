@@ -81,16 +81,16 @@ export default {
     cookie: '',
     csrf: '',
     refreshTimer: null,
-    retryCount: 0
+    retryCount: 0,
+    scrollTimer: null,
+    retryTimer: null
   },
   onInit() {
     var self = this
     this.targetName = this.targetName || '私信用户'
     this.targetFace = this.targetFace || '/common/images/icon.png'
     this.targetUid = this.targetUid || ''
-    this.cursorTimer = setInterval(function() {
-      self.showCursor = !self.showCursor
-    }, 600)
+    this.startCursorTimer()
     storage.get({
       key: 'bili_cookie',
       success: function(cookie) {
@@ -99,23 +99,67 @@ export default {
         self.csrf = self.getCsrf(cookie)
         self.loadMyFace()
         self.loadMessages()
-        self.refreshTimer = setInterval(function() {
-          self.loadNewMessages()
-        }, 10000)
+        self.startRefreshTimer()
       },
       fail: function() {
         self.status = '未登录，无法查看私信'
       }
     })
   },
-  onDestroy() {
+  onShow() {
+    this.startCursorTimer()
+    if (this.cookie) {
+      this.startRefreshTimer()
+    }
+  },
+  onHide() {
+    this.stopCursorTimer()
+    this.stopRefreshTimer()
+    if (this.scrollTimer) {
+      clearTimeout(this.scrollTimer)
+      this.scrollTimer = null
+    }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+  },
+  startCursorTimer() {
+    if (this.cursorTimer) return
+    var self = this
+    this.cursorTimer = setInterval(function() {
+      self.showCursor = !self.showCursor
+    }, 600)
+  },
+  stopCursorTimer() {
     if (this.cursorTimer) {
       clearInterval(this.cursorTimer)
       this.cursorTimer = null
     }
+  },
+  startRefreshTimer() {
+    if (this.refreshTimer || !this.cookie) return
+    var self = this
+    this.refreshTimer = setInterval(function() {
+      self.loadNewMessages()
+    }, 10000)
+  },
+  stopRefreshTimer() {
     if (this.refreshTimer) {
       clearInterval(this.refreshTimer)
       this.refreshTimer = null
+    }
+  },
+  onDestroy() {
+    this.stopCursorTimer()
+    this.stopRefreshTimer()
+    if (this.scrollTimer) {
+      clearTimeout(this.scrollTimer)
+      this.scrollTimer = null
+    }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
     }
   },
   getCsrf(cookie) {
@@ -174,7 +218,11 @@ export default {
   scrollToBottom() {
     var self = this
     if (this.msgList.length === 0) return
-    setTimeout(function() {
+    if (this.scrollTimer) {
+      clearTimeout(this.scrollTimer)
+    }
+    this.scrollTimer = setTimeout(function() {
+      self.scrollTimer = null
       try {
         var el = self.$element('msgScroll')
         if (el) {
@@ -324,7 +372,11 @@ export default {
       return
     }
     this.retryCount++
-    setTimeout(function() {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+    }
+    this.retryTimer = setTimeout(function() {
+      self.retryTimer = null
       self.loadMessages()
     }, 2000)
   },

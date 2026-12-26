@@ -1,5 +1,55 @@
 # WristBili 服务器部署指南（Render.com 免费版）
 
+> 服务器模式是**可选功能**：普通用户只安装 WristBili 手环应用即可使用，默认转码模式不依赖服务器。
+> 只有想获得更高画质/更多帧的用户才需要自行部署本文档中的服务。
+
+## 本机 / 局域网快速启动（Node + ffmpeg）
+
+系统需要安装 **Node.js 18+** 和 **ffmpeg**（需在 PATH 中可执行），无其他 npm 依赖：
+
+```bash
+cd server
+node video-frame-server.js
+```
+
+默认监听 `0.0.0.0:3000`，可通过环境变量调整：
+
+| 环境变量 | 默认值 | 说明 |
+|---|---:|---|
+| `PORT` | `3000` | HTTP 监听端口 |
+| `FRAME_RATE` | `2` | 每秒抽取帧数（越大越流畅，解码/存储压力越大） |
+| `MAX_FRAMES` | `600` | 单次会话最多帧数 |
+| `LIVE_FPS` | `3` | 直播实时取帧的目标帧率（`/api/live/*`，越大越流畅，服务器带宽/CPU 压力越大） |
+| `FFMPEG_PATH` | `ffmpeg` | ffmpeg 可执行文件路径（默认从 PATH 查找） |
+
+验证服务是否启动：
+
+```bash
+curl http://127.0.0.1:3000/api/health
+# {"status":"ok","ip":"...","port":3000}
+```
+
+手环端设置：
+
+1. 打开 WristBili → 设置 → 播放源，切换到“服务器”
+2. 点击“服务器地址”，填写 `电脑局域网IP:3000`（如 `192.168.1.100:3000`）或 `https://你的域名`（支持 `http://` / `https://`；不写协议默认 `http://`）
+3. 点“测试连接”，显示连接成功；需要清空地址时点“清空”
+4. 打开视频或全屏页，手环会请求 `/api/frames` 并轮询 `/api/status/:sessionId`，解码完成后逐帧播放
+
+注意：手环与服务器需网络互通；局域网使用 http 即可，公网 HTTPS 部署请填写完整 `https://` 地址。
+
+### 可选：直播「在手环上看」实时取帧
+
+直播页的「在手环上看」默认直接使用 B 站 `get_info` 返回的关键帧（约 5 分钟更新一次，不需要服务器）。如果已经在设置里填写了服务器地址，手环会优先请求以下可选接口，由服务器用 ffmpeg 从 B 站直播流约 3fps 截帧：
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/live/status?room_id=5050` | 自动启动/查询该直播间的取帧会话，返回 `{ status, seq, fps, frameUrl, error }` |
+| `GET /api/live/frame?room_id=5050&seq=N` | 返回当前最新一帧 JPEG（`Cache-Control: no-store`） |
+| `GET /api/live/stop?room_id=5050` | 手环退出观看时停止 ffmpeg 会话（30 秒无请求也会自动清理） |
+
+服务器取流失败或未填写服务器地址时，手环端会自动回退到 B 站关键帧并在画面下方提示，仍可正常观看。直播接口会向 B 站 `getRoomPlayInfo` 请求 FLV 流地址，再交给 ffmpeg 解码；服务器上仍需安装 ffmpeg。
+
 ## Render.com 免费资源
 
 Render.com 提供 [$TRAE_REF](https://render.com/docs/free.md) 永久免费的 Web 服务：
@@ -69,8 +119,8 @@ cd server
 
 1. 在手环上打开 WristBili
 2. **设置 → 播放源** → 切换到"服务器"
-3. **设置 → 服务器地址** → 填入 Render 地址（不含 `https://`）
-   - 如：`wristbili-frame-server.onrender.com`
+3. **设置 → 服务器地址** → 填入 Render 地址（建议填写完整 `https://` 地址）
+   - 如：`https://wristbili-frame-server.onrender.com`
 4. 点击"测试连接"，显示"连接成功"即可
 5. 打开视频，服务器自动解码视频为帧并发送到手环
 

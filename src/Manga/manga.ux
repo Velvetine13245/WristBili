@@ -99,13 +99,27 @@ export default {
     m4Show: false, m4Id: '', m4Title: '', m4Author: '', m4Cover: '',
   },
   onInit() {
+    this.startCursorTimer()
+    this.loadHomeFeedProxy()
+  },
+  onShow() {
+    this.startCursorTimer()
+  },
+  onHide() {
+    this.stopCursorTimer()
+  },
+  startCursorTimer() {
+    if (this.cursorTimer) return
     var self = this
     this.cursorTimer = setInterval(function() {
       self.showCursor = !self.showCursor
     }, 600)
-    this.loadHomeFeedProxy()
   },
-  onShow() {
+  stopCursorTimer() {
+    if (this.cursorTimer) {
+      clearInterval(this.cursorTimer)
+      this.cursorTimer = null
+    }
   },
   loadHomeFeedProxy() {
     var self = this
@@ -276,17 +290,11 @@ export default {
     return list
   },
   back() {
-    if (this.cursorTimer) {
-      clearInterval(this.cursorTimer)
-      this.cursorTimer = null
-    }
+    this.stopCursorTimer()
     router.back()
   },
   onDestroy() {
-    if (this.cursorTimer) {
-      clearInterval(this.cursorTimer)
-      this.cursorTimer = null
-    }
+    this.stopCursorTimer()
   }
 }
 </script>

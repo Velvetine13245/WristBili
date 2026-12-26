@@ -44,13 +44,27 @@ export default {
     keyboardShow: true
   },
   onInit() {
+    this.startCursorTimer()
+    this.loadAid()
+  },
+  onShow() {
+    this.startCursorTimer()
+  },
+  onHide() {
+    this.stopCursorTimer()
+  },
+  startCursorTimer() {
+    if (this.cursorTimer) return
     var self = this
     this.cursorTimer = setInterval(function() {
       self.showCursor = !self.showCursor
     }, 600)
-    this.loadAid()
   },
-  onShow() {
+  stopCursorTimer() {
+    if (this.cursorTimer) {
+      clearInterval(this.cursorTimer)
+      this.cursorTimer = null
+    }
   },
   loadAid() {
     var self = this
@@ -149,17 +163,11 @@ export default {
     return ''
   },
   back() {
-    if (this.cursorTimer) {
-      clearInterval(this.cursorTimer)
-      this.cursorTimer = null
-    }
+    this.stopCursorTimer()
     router.back()
   },
   onDestroy() {
-    if (this.cursorTimer) {
-      clearInterval(this.cursorTimer)
-      this.cursorTimer = null
-    }
+    this.stopCursorTimer()
   }
 }
 </script>

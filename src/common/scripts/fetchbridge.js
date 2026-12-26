@@ -39,28 +39,49 @@ var MAX_UNCHUNKED_WIRE_LEN = 16384 // legacy 单消息上限
 // Base64 解码器 (纯 JS 实现，不依赖 atob)
 // ============================================================
 var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+var B64_LOOKUP = (function() {
+  var table = []
+  var i = 0
+  for (i = 0; i < 256; i++) {
+    table[i] = -1
+  }
+  for (i = 0; i < B64.length; i++) {
+    table[B64.charCodeAt(i)] = i
+  }
+  return table
+})()
 
 function base64Decode(str) {
-  var len = str.length
+  var clean = str.replace(/[^A-Za-z0-9+/]/g, '')
+  var len = clean.length
   var out = []
   var i = 0
-  // 去除可能的 padding 和空白
-  str = str.replace(/[^A-Za-z0-9+/]/g, '')
-  len = str.length
-  while (i < len) {
-    var c1 = B64.indexOf(str.charAt(i++))
-    var c2 = B64.indexOf(str.charAt(i++))
-    var c3 = B64.indexOf(str.charAt(i++))
-    var c4 = B64.indexOf(str.charAt(i++))
+  while (i + 3 < len) {
+    var c1 = B64_LOOKUP[clean.charCodeAt(i++)]
+    var c2 = B64_LOOKUP[clean.charCodeAt(i++)]
+    var c3 = B64_LOOKUP[clean.charCodeAt(i++)]
+    var c4 = B64_LOOKUP[clean.charCodeAt(i++)]
     if (c1 < 0 || c2 < 0) break
-    var byte1 = (c1 << 2) | (c2 >> 4)
-    out.push(byte1)
+    out.push((c1 << 2) | (c2 >> 4))
     if (c3 >= 0 && c3 < 64) {
-      var byte2 = ((c2 & 15) << 4) | (c3 >> 2)
-      out.push(byte2)
+      out.push(((c2 & 15) << 4) | (c3 >> 2))
       if (c4 >= 0 && c4 < 64) {
-        var byte3 = ((c3 & 3) << 6) | c4
-        out.push(byte3)
+        out.push(((c3 & 3) << 6) | c4)
+      }
+    }
+  }
+  if (i < len) {
+    var r1 = B64_LOOKUP[clean.charCodeAt(i++)]
+    var r2 = i < len ? B64_LOOKUP[clean.charCodeAt(i++)] : -1
+    var r3 = i < len ? B64_LOOKUP[clean.charCodeAt(i++)] : -1
+    var r4 = i < len ? B64_LOOKUP[clean.charCodeAt(i++)] : -1
+    if (r1 >= 0 && r2 >= 0) {
+      out.push((r1 << 2) | (r2 >> 4))
+      if (r3 >= 0) {
+        out.push(((r2 & 15) << 4) | (r3 >> 2))
+        if (r4 >= 0) {
+          out.push(((r3 & 3) << 6) | r4)
+        }
       }
     }
   }
@@ -68,21 +89,24 @@ function base64Decode(str) {
 }
 
 function bytesToUtf8(bytes) {
-  var str = ''
+  var parts = []
+  var units = []
+  var CHUNK = 4096
   var i = 0
-  while (i < bytes.length) {
+  var len = bytes.length
+  while (i < len) {
     var b = bytes[i]
     if (b < 0x80) {
-      str += String.fromCharCode(b)
+      units.push(b)
       i++
     } else if (b >= 0xC0 && b < 0xE0) {
       var c2 = bytes[i + 1] || 0
-      str += String.fromCharCode(((b & 31) << 6) | (c2 & 63))
+      units.push(((b & 31) << 6) | (c2 & 63))
       i += 2
     } else if (b >= 0xE0 && b < 0xF0) {
       var c2 = bytes[i + 1] || 0
       var c3 = bytes[i + 2] || 0
-      str += String.fromCharCode(((b & 15) << 12) | ((c2 & 63) << 6) | (c3 & 63))
+      units.push(((b & 15) << 12) | ((c2 & 63) << 6) | (c3 & 63))
       i += 3
     } else if (b >= 0xF0) {
       var c2 = bytes[i + 1] || 0
@@ -90,23 +114,30 @@ function bytesToUtf8(bytes) {
       var c4 = bytes[i + 3] || 0
       var cp = ((b & 7) << 18) | ((c2 & 63) << 12) | ((c3 & 63) << 6) | (c4 & 63)
       cp = cp - 0x10000
-      str += String.fromCharCode(0xD800 + (cp >> 10))
-      str += String.fromCharCode(0xDC00 + (cp & 1023))
+      units.push(0xD800 + (cp >> 10))
+      units.push(0xDC00 + (cp & 1023))
       i += 4
     } else {
       i++
     }
+    if (units.length >= CHUNK) {
+      parts.push(String.fromCharCode.apply(null, units))
+      units = []
+    }
   }
-  return str
+  if (units.length > 0) {
+    parts.push(String.fromCharCode.apply(null, units))
+  }
+  return parts.join('')
 }
 
 function hexDecode(str) {
-  var bytes = []
+  var clean = str.replace(/[^0-9a-fA-F]/g, '')
+  var count = clean.length >> 1
+  var bytes = new Array(count)
   var i = 0
-  str = str.replace(/[^0-9a-fA-F]/g, '')
-  while (i + 1 < str.length) {
-    bytes.push(parseInt(str.substr(i, 2), 16))
-    i += 2
+  for (i = 0; i < count; i++) {
+    bytes[i] = parseInt(clean.substr(i * 2, 2), 16)
   }
   return bytes
 }
@@ -237,7 +268,12 @@ function startHandshake(callback) {
     state.handshakeCallbacks.push(callback)
   }
   // 超时保护
+  if (state._hsTimer) {
+    clearTimeout(state._hsTimer)
+    state._hsTimer = null
+  }
   var hsTimer = setTimeout(function() {
+    state._hsTimer = null
     if (!state.handshakeDone) {
       var cbs = state.handshakeCallbacks
       state.handshakeCallbacks = []
@@ -420,6 +456,23 @@ function bridgeFetch(options) {
 /**
  * 直接 fetch 降级 (使用 @system.fetch)
  */
+function parseJsonText(value) {
+  var current = value
+  var i = 0
+  // 真机上 responseType:'json' 可能返回字符串，个别场景还会二次编码
+  for (i = 0; i < 2; i++) {
+    if (typeof current !== 'string') break
+    var parsed = null
+    try {
+      parsed = JSON.parse(current)
+    } catch (e) {
+      break
+    }
+    current = parsed
+  }
+  return current
+}
+
 function directFetch(options) {
   var actualResponseType = options.responseType
   var needBytes = false
@@ -431,25 +484,43 @@ function directFetch(options) {
     url: options.url,
     responseType: actualResponseType || 'json',
     success: function(res) {
+      if (!res) res = { data: null }
       if (needBytes && res.data) {
         var bytes = null
-        if (res.data instanceof ArrayBuffer || res.data.byteLength !== undefined) {
+        if (typeof ArrayBuffer !== 'undefined' && res.data instanceof ArrayBuffer) {
           var u8 = new Uint8Array(res.data)
           bytes = []
           for (var bi2 = 0; bi2 < u8.length; bi2++) {
             bytes.push(u8[bi2])
           }
+        } else if (res.data.buffer && res.data.buffer.byteLength !== undefined && res.data.length !== undefined) {
+          var view = res.data instanceof Uint8Array ? res.data : new Uint8Array(res.data.buffer)
+          bytes = []
+          for (var bi3 = 0; bi3 < view.length; bi3++) {
+            bytes.push(view[bi3])
+          }
+        } else if (Object.prototype.toString.call(res.data) === '[object Array]') {
+          bytes = res.data.slice(0)
         } else if (typeof res.data === 'string') {
           bytes = []
           for (var i = 0; i < res.data.length; i++) {
             bytes.push(res.data.charCodeAt(i) & 0xff)
           }
         }
-        res.data = bytes
+        res.data = bytes || []
+      } else if (!needBytes && actualResponseType !== 'text') {
+        // 兼容 @system.fetch 在真机上 responseType:'json' 返回字符串/对象两种行为
+        res.data = parseJsonText(res.data)
+      } else if (!needBytes && actualResponseType === 'text') {
+        // text 模式保持原始字符串，不做 JSON 解析
       }
       if (options.success) options.success(res)
     },
-    fail: options.fail
+    fail: function(err) {
+      if (options.fail) {
+        options.fail(err)
+      }
+    }
   }
   if (options.method) {
     fetchOpts.method = options.method
@@ -463,7 +534,13 @@ function directFetch(options) {
   if (options.timeout) {
     fetchOpts.timeout = options.timeout
   }
-  fetch.fetch(fetchOpts)
+  try {
+    fetch.fetch(fetchOpts)
+  } catch (e) {
+    if (options.fail) {
+      options.fail({ code: -1, message: 'direct fetch exception' })
+    }
+  }
 }
 
 // ============================================================
@@ -823,6 +900,10 @@ function closeSession() {
     clearTimeout(state.reconnectTimer)
     state.reconnectTimer = null
   }
+  if (state._hsTimer) {
+    clearTimeout(state._hsTimer)
+    state._hsTimer = null
+  }
   if (state.session) {
     try {
       state.session.close()
@@ -839,6 +920,11 @@ function closeSession() {
     if (p && p.timer) clearTimeout(p.timer)
   }
   state.pending = {}
+  var chunkIds = Object.keys(state.chunkBuffers)
+  for (var ci = 0; ci < chunkIds.length; ci++) {
+    var cb = state.chunkBuffers[chunkIds[ci]]
+    if (cb && cb.timer) clearTimeout(cb.timer)
+  }
   state.chunkBuffers = {}
 }
 
@@ -950,10 +1036,15 @@ export default {
 
   /**
    * 网桥 fetch — 与 @system.fetch.fetch 接口兼容
-   * 若网桥未就绪则自动降级到直接 fetch
+   * 默认直连 @system.fetch；仅当用户显式启用网桥且握手就绪时才走网桥。
+   * 网桥未就绪/发送失败时自动降级到直接 fetch，保留旧协议能力。
    */
   fetch: function(options) {
-    bridgeFetch(options)
+    if (state.enabled && state.connected && state.handshakeDone) {
+      bridgeFetch(options)
+    } else {
+      directFetch(options)
+    }
   },
 
   /**

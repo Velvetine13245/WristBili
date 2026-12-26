@@ -24,12 +24,14 @@
 <script>
 import router from '@system.router'
 import fetch from '@system.fetch'
+import cache from '../common/scripts/cachestore'
 
 export default {
   private: {
     bvid: '',
     aid: '',
-    commentList: []
+    commentList: [],
+    cacheBypass: false
   },
   onInit() {
     this.loadAid()
@@ -41,6 +43,22 @@ export default {
     if (!this.bvid) {
       return
     }
+    var cacheKey = 'view_' + this.bvid
+    if (!this.cacheBypass) {
+      cache.get(cacheKey, function(cached) {
+        if (cached && cached.aid) {
+          self.aid = '' + cached.aid
+          self.loadComments()
+          return
+        }
+        self.fetchAid(cacheKey)
+      })
+      return
+    }
+    this.fetchAid(cacheKey)
+  },
+  fetchAid(cacheKey) {
+    var self = this
     fetch.fetch({
       url: 'https://api.bilibili.com/x/web-interface/view?bvid=' + this.bvid,
       responseType: 'json',
@@ -51,17 +69,42 @@ export default {
         }
         if (data && data.data && data.data.aid) {
           self.aid = '' + data.data.aid
+          var d = data.data
+          cache.set(cacheKey, {
+            aid: d.aid ? '' + d.aid : '',
+            cid: d.cid ? '' + d.cid : '',
+            title: d.title || '',
+            pic: d.pic || '',
+            desc: d.desc || '',
+            owner: d.owner ? { name: d.owner.name || '', mid: d.owner.mid ? '' + d.owner.mid : '', face: d.owner.face || '' } : null,
+            stat: d.stat ? { view: d.stat.view || 0, like: d.stat.like || 0, coin: d.stat.coin || 0, favorite: d.stat.favorite || 0 } : null
+          }, 10 * 60 * 1000)
           self.loadComments()
         }
       },
       fail: function() {}
     })
   },
-  loadComments() {
+  loadComments(force) {
     var self = this
     if (!this.aid) {
       return
     }
+    var cacheKey = 'comments_' + this.aid
+    if (!force && !this.cacheBypass) {
+      cache.get(cacheKey, function(cached) {
+        if (cached && cached.length > 0) {
+          self.commentList = cached
+          return
+        }
+        self.fetchComments(cacheKey)
+      })
+      return
+    }
+    this.fetchComments(cacheKey)
+  },
+  fetchComments(cacheKey) {
+    var self = this
     fetch.fetch({
       url: 'https://api.bilibili.com/x/v2/reply?type=1&oid=' + this.aid + '&sort=1&ps=3&pn=1',
       responseType: 'json',
@@ -103,6 +146,7 @@ export default {
               rcount: item.rcount || 0
             })
           }
+          cache.set(cacheKey, result, 5 * 60 * 1000)
         }
         self.commentList = result
       },

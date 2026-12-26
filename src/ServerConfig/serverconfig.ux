@@ -6,24 +6,25 @@
     </div>
 
     <div class="input-card">
-      <text class="input-label">服务器 IP:端口</text>
+      <text class="input-label">服务器地址（IP:端口 或 http(s)://域名）</text>
       <input class="input-field" type="text" value="{{serverAddr}}" placeholder="如 192.168.1.100:3000" onchange="onAddrChange" />
     </div>
 
     <div class="btn-row">
       <div class="btn-save" onclick="saveAddr"><text class="btn-text">保存</text></div>
       <div class="btn-test" onclick="testConn"><text class="btn-text">测试连接</text></div>
+      <div class="btn-clear" onclick="clearAddr"><text class="btn-text">清空</text></div>
     </div>
 
     <text class="status-text" if="{{statusText}}">{{statusText}}</text>
 
     <div class="hint-card">
       <text class="hint-title">使用说明</text>
-      <text class="hint-line">1. 在服务器上运行视频帧解码服务</text>
-      <text class="hint-line">2. 填入服务器的 IP 地址和端口</text>
-      <text class="hint-line">3. 选择播放源为"服务器"</text>
-      <text class="hint-line">4. 打开视频即可由服务器解码发帧</text>
-      <text class="hint-line">5. 推荐 Oracle Cloud 免费实例</text>
+      <text class="hint-line">1. 在服务器上运行 node video-frame-server.js（需 Node + ffmpeg）</text>
+      <text class="hint-line">2. 填入 IP:端口，或 https://你的域名（不要带路径）</text>
+      <text class="hint-line">3. 点“测试连接”，显示连接成功即可</text>
+      <text class="hint-line">4. 设置 → 播放源 选择“服务器”，打开视频即可发帧</text>
+      <text class="hint-line">5. 服务器模式为可选功能，默认转码不需要服务器</text>
     </div>
   </div>
 </template>
@@ -31,7 +32,8 @@
 <script>
 import router from '@system.router'
 import storage from '@system.storage'
-import fetch from '@system.fetch'
+import fetchBridge from '../common/scripts/fetchbridge'
+import serverutil from '../common/scripts/serverutil'
 
 export default {
   private: {
@@ -39,6 +41,12 @@ export default {
     statusText: ''
   },
   onInit() {
+    this.loadAddr()
+  },
+  onShow() {
+    this.loadAddr()
+  },
+  loadAddr() {
     var self = this
     storage.get({
       key: 'bili_server_addr',
@@ -54,36 +62,50 @@ export default {
     this.serverAddr = e.value || ''
   },
   saveAddr() {
-    var addr = this.serverAddr.trim()
+    var addr = serverutil.normalizeAddr(this.serverAddr)
+    if (!addr) {
+      this.serverAddr = ''
+      storage.set({ key: 'bili_server_addr', value: '' })
+      this.statusText = '地址为空，已清空服务器地址'
+      return
+    }
+    this.serverAddr = addr
     storage.set({ key: 'bili_server_addr', value: addr })
     this.statusText = '已保存: ' + addr
   },
+  clearAddr() {
+    this.serverAddr = ''
+    storage.set({ key: 'bili_server_addr', value: '' })
+    this.statusText = '已清空服务器地址'
+  },
   testConn() {
     var self = this
-    var addr = this.serverAddr.trim()
+    var addr = serverutil.normalizeAddr(this.serverAddr)
     if (!addr) {
-      self.statusText = '请先填写地址'
+      self.statusText = '请先填写地址（如 192.168.1.100:3000）'
       return
     }
+    this.serverAddr = addr
     storage.set({ key: 'bili_server_addr', value: addr })
-    self.statusText = '正在测试...'
-    fetch.fetch({
-      url: 'http://' + addr + '/api/health',
+    self.statusText = '正在测试连接...'
+    fetchBridge.fetch({
+      url: serverutil.buildUrl(addr, '/api/health'),
       responseType: 'json',
       timeout: 10000,
       success: function(res) {
-        var data = res.data
-        if (typeof data === 'string') {
-          try { data = JSON.parse(data) } catch(e) {}
-        }
-        if (data && data.status === 'ok') {
-          self.statusText = '连接成功! 服务器: ' + (data.ip || addr)
+        var data = serverutil.parseJson(res.data)
+        if (data && (data.status === 'ok' || data.code === 0)) {
+          var serverText = data.ip || addr
+          if (data.port) {
+            serverText = serverText + ':' + data.port
+          }
+          self.statusText = '连接成功! 服务器: ' + serverText
         } else {
-          self.statusText = '连接异常: ' + JSON.stringify(data)
+          self.statusText = '连接异常: 返回格式不正确，请确认是 WristBili 帧服务器'
         }
       },
       fail: function() {
-        self.statusText = '连接失败，请检查地址和网络'
+        self.statusText = '连接失败，请检查地址、端口、HTTP/HTTPS 和网络'
       }
     })
   },
@@ -155,7 +177,7 @@ export default {
   margin-top: 16px;
 }
 .btn-save {
-  width: 150px;
+  width: 96px;
   height: 48px;
   border-radius: 24px;
   background-color: rgba(251,114,153,0.5);
@@ -163,16 +185,24 @@ export default {
   align-items: center;
 }
 .btn-test {
-  width: 150px;
+  width: 96px;
   height: 48px;
   border-radius: 24px;
   background-color: rgba(255,255,255,0.15);
   justify-content: center;
   align-items: center;
 }
+.btn-clear {
+  width: 96px;
+  height: 48px;
+  border-radius: 24px;
+  background-color: rgba(255,255,255,0.1);
+  justify-content: center;
+  align-items: center;
+}
 .btn-text {
   color: #ffffff;
-  font-size: 18px;
+  font-size: 16px;
   font-weight: bold;
 }
 .status-text {
