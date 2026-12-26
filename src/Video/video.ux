@@ -980,6 +980,8 @@ export default {
     this.pauseLabel = '暂停'
     this.currentFrame = this.frameList[0]
     this.showFullscreenBtn = false
+    this.frameInfoText = '加载中 1/' + this.frameList.length + ' 帧'
+    this.showFrameInfo = true
     this.updateProgress(true)
     // 第1遍：25ms 快速扫过，第2遍恢复正常速度
     this.startFrameTimer(25)
@@ -1007,6 +1009,8 @@ export default {
       if (this.playCount >= 1) {
         // 第1遍完成，第2遍恢复正常速度
         this.showFullscreenBtn = true
+        this.showFrameInfo = true
+        this.frameInfoText = '转码 ' + this.frameList.length + ' 帧'
         this.currentFrame = this.frameList[this.frameIndex]
         this.updateProgress(true)
         this.startFrameTimer(700)
@@ -1014,6 +1018,13 @@ export default {
       }
     }
     this.currentFrame = this.frameList[this.frameIndex]
+    if (this.playCount === 0 && this.showFrameInfo) {
+      // 第1遍快扫兼作加载：显示「加载中 x/y 帧」进度（每 4 帧刷一次）
+      var loaded = this.frameIndex + 1
+      if (loaded % 4 === 0 || loaded === this.frameList.length) {
+        this.frameInfoText = '加载中 ' + loaded + '/' + this.frameList.length + ' 帧'
+      }
+    }
     this.frameProgressTick = this.frameProgressTick + 1
     if (this.frameProgressTick >= 2 || this.frameIndex === 0) {
       this.frameProgressTick = 0

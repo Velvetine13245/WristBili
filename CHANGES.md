@@ -291,3 +291,8 @@ node video-frame-server.js
   - `serverutil.js` Node 单测通过（地址规范化、http/https、路径拼接、安全 JSON 解析、摘要）。
   - `aiot-toolkit` 构建通过，仅有既有未使用变量警告，无本轮新增语法/模板错误。
 - **未做**：真机回归测试（手环端服务器连接、直播关键帧显示/切换、默认转码首屏体验需真机验收）。
+
+## 21:30 转码加载进度显示
+
+- src/Video/video.ux startFramePlayback / dvanceFrame：第 1 遍 25ms 快扫时，帧数提示改为「加载中 x/y 帧」（每 4 帧刷一次，沿用原来的 rameInfoText，不新增节点）；扫完进入正常速度后恢复显示「转码 y 帧」。
+- 构建通过，rpk 1,281,190 B。
