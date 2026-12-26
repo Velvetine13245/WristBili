@@ -16,6 +16,9 @@
  *   GET  /api/frames?bvid=XXX&cid=XXX&cookie=XXX  → 启动解码并返回会话/帧列表
  *   GET  /api/frame/:sessionId/:index              → 获取单帧图片
  *   GET  /api/status/:sessionId                    → 查询解码状态
+ *   GET  /api/live/status?room_id=XXX              → 启动/查询直播实时取帧（可选功能，ffmpeg 解码直播流）
+ *   GET  /api/live/frame?room_id=XXX               → 获取直播最新一帧 JPEG
+ *   GET  /api/live/stop?room_id=XXX                → 停止该直播间的取帧会话
  *   GET  /api/health                               → 健康检查
  */
 
@@ -34,6 +37,15 @@ const FRAME_HEIGHT = 180  // 帧高度
 const OUTPUT_DIR = path.join(os.tmpdir(), 'wristbili_frames')
 const SESSION_TIMEOUT = 30 * 60 * 1000  // 30分钟过期
 
+// 直播取帧（可选功能）：默认目标 3fps，输出 312x176 JPEG，手环端按最新 seq 拉取
+const LIVE_FPS = parseInt(process.env.LIVE_FPS) || 3
+const LIVE_WIDTH = 312
+const LIVE_HEIGHT = 176
+const LIVE_IDLE_MS = 30 * 1000  // 30秒无请求自动停止 ffmpeg
+const LIVE_MAX_BUFFER = 4 * 1024 * 1024
+const JPEG_SOI = Buffer.from([0xff, 0xd8])
+const JPEG_EOI = Buffer.from([0xff, 0xd9])
+
 // 确保输出目录存在
 if (!fs.existsSync(OUTPUT_DIR)) {
   fs.mkdirSync(OUTPUT_DIR, { recursive: true })
@@ -41,6 +53,7 @@ if (!fs.existsSync(OUTPUT_DIR)) {
 
 // 会话存储
 const sessions = new Map()
+const liveSessions = new Map()
 
 /**
  * HTTP GET 请求封装
@@ -123,6 +136,228 @@ async function getPlayUrl(bvid, cid, cookie) {
     return { url: data.data.durl[0].url, type: 'durl' }
   }
   throw new Error('无法获取视频流地址')
+}
+
+/**
+ * 从 B 站直播接口获取直播 FLV 流地址（只取最低延迟的 http_stream / flv / avc）
+ */
+async function getLivePlayUrl(roomId) {
+  const url = `https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?room_id=${roomId}&protocol=0,1&format=0,1&codec=0&qn=150&platform=web&ptype=8`
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    'Referer': 'https://live.bilibili.com/',
+    'Accept': 'application/json'
+  }
+  const res = await httpGet(url, headers, 15000)
+  let data = null
+  try {
+    data = JSON.parse(res.body)
+  } catch (e) {
+    throw new Error('直播接口返回内容无法解析')
+  }
+  if (!data || data.code !== 0) {
+    throw new Error('获取直播信息失败: ' + ((data && (data.message || data.msg)) || '未知错误'))
+  }
+  const d = data.data || {}
+  if (d.live_status !== 1) {
+    const err = new Error('主播未开播')
+    err.offline = true
+    throw err
+  }
+  const info = d.playurl_info
+  if (!info || !info.playurl || !info.playurl.stream) {
+    const err = new Error('暂无可用直播流（可能未开播、被隐藏或加密）')
+    err.offline = true
+    throw err
+  }
+  let streamUrl = ''
+  // 优先 http_stream / flv / avc
+  for (const proto of info.playurl.stream) {
+    if (proto.protocol_name !== 'http_stream') continue
+    for (const fmt of (proto.format || [])) {
+      if (fmt.format_name !== 'flv') continue
+      for (const codec of (fmt.codec || [])) {
+        if (codec.codec_name !== 'avc') continue
+        const u = (codec.url_info || [])[0]
+        if (u && u.host && codec.base_url) {
+          streamUrl = u.host + codec.base_url + (u.extra || '')
+          break
+        }
+      }
+      if (streamUrl) break
+    }
+    if (streamUrl) break
+  }
+  // 兜底取任意可用流
+  if (!streamUrl) {
+    for (const proto of info.playurl.stream) {
+      for (const fmt of (proto.format || [])) {
+        for (const codec of (fmt.codec || [])) {
+          const u = (codec.url_info || [])[0]
+          if (u && u.host && codec.base_url) {
+            streamUrl = u.host + codec.base_url + (u.extra || '')
+            break
+          }
+        }
+        if (streamUrl) break
+      }
+      if (streamUrl) break
+    }
+  }
+  if (!streamUrl) {
+    throw new Error('未找到可播放的直播流地址')
+  }
+  return streamUrl
+}
+
+/**
+ * 给直播会话挂上 MJPEG 流解析器：ffmpeg 的 image2pipe 输出是连续的 JPEG
+ */
+function attachJpegParser(session) {
+  let buf = Buffer.alloc(0)
+  session._feed = function(chunk) {
+    if (!chunk || chunk.length === 0) return
+    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk
+    let guard = 0
+    while (guard < 200) {
+      guard++
+      const start = buf.indexOf(JPEG_SOI)
+      if (start < 0) {
+        // 保留最后 1 字节，避免 SOI 跨 chunk 被截断
+        buf = buf.length > 1 ? buf.slice(buf.length - 1) : buf
+        break
+      }
+      if (start > 0) {
+        buf = buf.slice(start)
+      }
+      const end = buf.indexOf(JPEG_EOI, 2)
+      if (end < 0) {
+        if (buf.length > LIVE_MAX_BUFFER) {
+          const next = buf.indexOf(JPEG_SOI, 2)
+          buf = next >= 0 ? buf.slice(next) : Buffer.alloc(0)
+        }
+        break
+      }
+      const frame = Buffer.from(buf.slice(0, end + 2))
+      buf = buf.slice(end + 2)
+      session.frame = frame
+      session.seq += 1
+      session.lastFrameAt = Date.now()
+      session.status = 'streaming'
+      session.error = ''
+    }
+  }
+}
+
+function stopLiveSession(roomId) {
+  const key = String(roomId)
+  const sess = liveSessions.get(key)
+  if (!sess) return false
+  liveSessions.delete(key)
+  sess.stopped = true
+  if (sess.client) {
+    try {
+      sess.client.kill('SIGKILL')
+    } catch (e) {}
+    sess.client = null
+  }
+  return true
+}
+
+async function startLiveFfmpeg(session) {
+  const key = session.roomId
+  try {
+    const streamUrl = await getLivePlayUrl(key)
+    if (liveSessions.get(key) !== session || session.stopped) return
+
+    const ffmpegPath = process.env.FFMPEG_PATH || 'ffmpeg'
+    const ffmpegArgs = [
+      '-hide_banner',
+      '-loglevel', 'error',
+      '-headers', 'Referer: https://live.bilibili.com/\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36\r\n',
+      '-i', streamUrl,
+      '-vf', `fps=${LIVE_FPS},scale=${LIVE_WIDTH}:${LIVE_HEIGHT}`,
+      '-q:v', '6',
+      '-f', 'image2pipe',
+      '-vcodec', 'mjpeg',
+      '-'
+    ]
+    const proc = spawn(ffmpegPath, ffmpegArgs, { stdio: ['ignore', 'pipe', 'pipe'] })
+    session.client = proc
+    let stderrData = ''
+    proc.stdout.on('data', (chunk) => {
+      if (liveSessions.get(key) !== session || session.stopped) return
+      session._feed(chunk)
+    })
+    proc.stderr.on('data', (chunk) => {
+      stderrData = (stderrData + chunk.toString()).slice(-2000)
+    })
+    proc.on('error', (err) => {
+      if (liveSessions.get(key) !== session) return
+      session.client = null
+      session.status = 'error'
+      session.error = 'ffmpeg 启动失败: ' + err.message + '（请确认服务器已安装 ffmpeg 并加入 PATH）'
+    })
+    proc.on('close', (code) => {
+      if (liveSessions.get(key) !== session) return
+      session.client = null
+      if (session.stopped) return
+      if (session.status === 'streaming' || session.status === 'starting') {
+        session.status = 'error'
+        const tail = stderrData ? ('；' + stderrData.substring(Math.max(0, stderrData.length - 200))) : ''
+        session.error = 'ffmpeg 已退出（退出码 ' + code + '）' + tail
+      }
+    })
+  } catch (err) {
+    if (liveSessions.get(key) !== session || session.stopped) return
+    if (err && err.offline) {
+      session.status = 'offline'
+      session.error = '主播未开播'
+    } else if (err && (err.code === 'ENOENT' || err.code === 'EACCES' || err.code === 'EPERM')) {
+      session.status = 'error'
+      session.error = 'ffmpeg 启动失败: ' + err.message + '（请确认服务器已安装 ffmpeg 并加入 PATH）'
+    } else {
+      session.status = 'error'
+      session.error = (err && err.message) ? err.message : '获取直播流失败'
+    }
+  }
+}
+
+function ensureLiveSession(roomId, force) {
+  const key = String(roomId)
+  const now = Date.now()
+  const existing = liveSessions.get(key)
+  if (existing) {
+    existing.lastAccess = now
+    if (force === true) {
+      // 用户点重试：强制重建会话
+    } else if (existing.status === 'error' && now - existing.lastStartAttempt > 5000) {
+      // 失败后 5 秒才允许自动重试
+    } else if (existing.status === 'offline' && now - existing.lastStartAttempt > 10000) {
+      // 未开播时每 10 秒复查一次
+    } else {
+      return existing
+    }
+  }
+  stopLiveSession(key)
+  const session = {
+    roomId: key,
+    status: 'starting',
+    seq: 0,
+    frame: null,
+    lastFrameAt: 0,
+    createdAt: now,
+    lastAccess: now,
+    lastStartAttempt: now,
+    error: '',
+    client: null,
+    stopped: false,
+    _feed: null
+  }
+  attachJpegParser(session)
+  liveSessions.set(key, session)
+  startLiveFfmpeg(session)
+  return session
 }
 
 /**
@@ -379,6 +614,69 @@ const server = http.createServer(async (req, res) => {
     return
   }
 
+  // ============================================================
+  // 直播实时取帧（可选功能，需要服务器安装 ffmpeg）
+  // ============================================================
+  if (pathname === '/api/live/status') {
+    const roomId = (url.searchParams.get('room_id') || '').trim()
+    if (!/^\d+$/.test(roomId)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: '缺少或非法 room_id 参数' }))
+      return
+    }
+    const forceRetry = url.searchParams.get('force') === '1'
+    const sess = ensureLiveSession(roomId, forceRetry)
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+    res.end(JSON.stringify({
+      status: sess.status,
+      room_id: roomId,
+      fps: LIVE_FPS,
+      seq: sess.seq,
+      updatedAt: sess.lastFrameAt || 0,
+      frameUrl: sess.frame ? `/api/live/frame?room_id=${roomId}&seq=${sess.seq}` : '',
+      error: sess.error || ''
+    }))
+    return
+  }
+
+  if (pathname === '/api/live/frame') {
+    const roomId = (url.searchParams.get('room_id') || '').trim()
+    if (!/^\d+$/.test(roomId)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: '缺少或非法 room_id 参数' }))
+      return
+    }
+    const sess = liveSessions.get(roomId)
+    if (sess) sess.lastAccess = Date.now()
+    if (!sess || !sess.frame) {
+      res.writeHead(404, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      res.end(JSON.stringify({ error: '暂无可用的直播画面' }))
+      return
+    }
+    res.writeHead(200, {
+      'Content-Type': 'image/jpeg',
+      'Content-Length': sess.frame.length,
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+      'X-Frame-Seq': String(sess.seq),
+      'X-Frame-Time': String(sess.lastFrameAt)
+    })
+    res.end(sess.frame)
+    return
+  }
+
+  if (pathname === '/api/live/stop') {
+    const roomId = (url.searchParams.get('room_id') || '').trim()
+    if (!/^\d+$/.test(roomId)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: '缺少或非法 room_id 参数' }))
+      return
+    }
+    const stopped = stopLiveSession(roomId)
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+    res.end(JSON.stringify({ status: 'ok', stopped }))
+    return
+  }
+
   // 404
   res.writeHead(404, { 'Content-Type': 'application/json' })
   res.end(JSON.stringify({ error: 'Not found' }))
@@ -398,6 +696,17 @@ setInterval(() => {
     }
   }
 }, 5 * 60 * 1000)
+
+// 直播会话空闲清理：手环端退出后 30 秒停止 ffmpeg，避免长期占用服务器
+setInterval(() => {
+  const now = Date.now()
+  for (const [roomId, sess] of liveSessions) {
+    if (now - sess.lastAccess > LIVE_IDLE_MS) {
+      console.log(`[直播清理] 停止空闲直播间 ${roomId}`)
+      stopLiveSession(roomId)
+    }
+  }
+}, 10 * 1000)
 
 server.listen(PORT, '0.0.0.0', () => {
   const ip = getLocalIP()

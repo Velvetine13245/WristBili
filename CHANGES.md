@@ -302,3 +302,52 @@ node video-frame-server.js
 - 原因：上游 openInBrowser() 只是把底部 9px、30% 透明度的 
 ote 小字改成「请在手环浏览器中打开: live.bilibili.com/xxx」，手环上几乎看不到，看着像按钮没反应。手环本身也没有浏览器可以跳。
 - 改法：src/Live/live.ux 点击后弹出一个居中提示卡（「手环上没有浏览器」+ 地址 live.bilibili.com/<roomId> + 「知道了」关闭），未加载到房间号时提示稍后再试。构建通过，rpk 1,281,629 B。
+
+## 21:49 直播页「在手环上看」直播画面
+
+### 改动文件
+
+| 文件 | 改动 |
+|---|---|
+| `src/Live/live.ux` | 底部动作区把「前往直播间」换成「在手环上看」（保留「手机上看」）；新增全屏看直播层、关键帧/可选服务器两种画面来源、提示与重试、返回键退出；保留原提示卡，改由底部小字「直播间地址 live.bilibili.com/<roomId>」触发；保留正常页 8s/15s 关键帧轮询、看画面/看封面切换和重试逻辑 |
+| `server/video-frame-server.js` | 新增可选直播取帧接口：`GET /api/live/status?room_id=`、`GET /api/live/frame?room_id=&seq=`、`GET /api/live/stop?room_id=`；用 `getRoomPlayInfo` 取直播 FLV 流，ffmpeg 以 `fps=LIVE_FPS`（默认 3）、`scale=312:176` 输出 MJPEG，服务端解析最新帧；30 秒无请求自动停止 ffmpeg；支持 `LIVE_FPS`、`FFMPEG_PATH` 环境变量 |
+| `server/DEPLOY.md` | 补充可选直播取帧接口、环境变量和手环端回退说明 |
+| `CHANGES.md` | 本节说明 |
+
+### 直播帧接口核对结论
+
+- `https://api.live.bilibili.com/room/v1/Room/get_info?room_id=`：手环端现有 `fetchBridge` 可直接请求；`data.keyframe` 是 B 站生成的直播关键帧图片 URL（文件名含 `keyframe` + `MMddHHmmss` 时间戳）。2026-12-26 21:37~21:49 实测房间 5050 的时间戳为 21:37 → 21:42 → 21:47（300 秒），42062 为 21:41 → 21:45（240 秒），6732538 为 21:38 → 21:46（480 秒）：**分钟级且不同房间间隔不完全固定，常见约 4~5 分钟**，无法直接做到 3fps。
+- `https://api.live.bilibili.com/room/v1/Room/get_status_info_by_uids?uids[]=`：返回的 `keyframe` 与 `get_info` 相同，没有更快。
+- `https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?room_id=...&protocol=0,1&format=0,1&codec=0&qn=150&platform=web&ptype=8`：可无登录返回直播流地址（`http_stream/flv/avc`）；实测按返回地址请求 FLV 返回 HTTP 200 且开头为 `FLV` 头。但它是视频流，Vela 快应用内无法解码 H.264/FLV/HLS，只能交给可选服务器 ffmpeg 取帧。
+- `xlive/web-interface` 列表类接口与 `getInfoByRoom` 在本机测试返回 `-352`（风控/签名限制）；没有找到可替代 keyframe 的、无需解码的实时截图/秒开图片接口。
+- 因此手环端默认走 B 站 keyframe，并在界面明确写「实时画面约 x 秒更新（B站关键帧）」，不显示 3fps；遇到新的 keyframe 时间戳变化时按实测间隔自动更新 x（默认 300 秒）。
+
+### 「在手环上看」行为
+
+- 入口：直播页 actions 第一个按钮「在手环上看」；点击进入全屏看直播层（336×480 黑底，画面 336×189 占满宽度），`displayPic` 在关键帧模式下直接使用 `liveFrame`，服务器的帧则使用 `/api/live/frame?...&seq=N` URL；点画面、左上「返回」或系统返回键返回普通信息页。
+- 关键帧模式：未配置 `bili_server_addr` 时自动使用；看直播状态下每 3 秒请求一次 `get_info`（比普通页 8s/15s 更快发现新关键帧，普通页行为未变），只有 `keyframe` URL 变化时才切换画面；界面状态文字写明「实时画面约 x 秒更新（B站关键帧）」与「点击画面或按返回键退出」。
+- 服务器模式（可选）：如果设置里保存了 `bili_server_addr`，优先请求服务器 `/api/live/status`；服务器 ffmpeg 以默认 3fps 生成帧，手环每 330ms 左右轮询一次 `seq`，有变化才更新 `displayPic` 为带新 `seq` 的帧地址，目标是约 3 帧/秒；退出/隐藏/销毁时调用 `/api/live/stop`（服务端另有 30 秒空闲自动清理）。服务器连接失败、返回错误或启动超过 20 秒时自动回退到 B 站关键帧，并在画面下方提示「…已回退B站关键帧」，同时保留「重试」按钮可再次尝试服务器。
+- 异常提示：无 roomId 显示「缺少房间号，无法观看直播」+ 重试；未开播显示「主播未开播 · 暂无实时画面」+ 重试；请求失败累计 3 次暂停关键帧刷新并提示点击重试；服务器未开播/出错/无响应都有明确文字，不静默。
+- 定时器：新增 `watchKeyframeTimer`、`watchServerTimer`，在退出、`onHide`、`onDestroy` 清理；`onHide` 停止服务器会话，`onShow` 恢复。
+- 保留验收项：`Video/video.ux` 转码加载进度未改动；`Live/live.ux` 原提示卡（d5b054f）的卡片、文案、关闭逻辑保持，只是入口从原按钮移到「直播间地址」小字；普通直播页关键帧 8s/15s 轮询、封面/关键帧切换、重试流程保持。
+
+### 构建与验证
+
+- 直接在工作区根目录执行 `node node_modules/aiot-toolkit/lib/bin.js build` 仍会因工具固定向 `../.temp_wristbili-optimize` 写入而被 `G:\projects` 上级目录权限拒绝（EPERM）；按前几轮同样方式在工作区内同源镜像目录执行，`aiot-toolkit` 构建 **build success**，新产物大小 **1,285,642 字节**（旧 dist 产物 1,281,629 字节）。
+- `dist` 目录内旧 rpk 的 Windows 文件权限仍拒绝覆盖（Permission denied，且本次沙箱审批通道不可用无法修 ACL），新产物已放到 **`dist-new\com.example.band.bilibili.lite.debug.2.1.0.rpk`**；在本会话切「完全权限」或本机执行：
+  `Copy-Item -Force dist-new\com.example.band.bilibili.lite.debug.2.1.0.rpk dist\com.example.band.bilibili.lite.debug.2.1.0.rpk`
+  即可更新 `dist\`。
+- 本地验证：
+  - `node --check server/video-frame-server.js` 通过。
+  - 实际启动服务器（PORT=3999）验证：`/api/health` 正常；`/api/live/status?room_id=1` 返回 `offline`；`/api/live/status?room_id=abc` 返回 400；`/api/live/frame?room_id=1` 返回 404；`/api/live/stop?room_id=5050` 返回 `{status:'ok'}`；活动房间在无 ffmpeg 环境下返回 `status:'error'` 且提示「ffmpeg 启动失败…」；`/api/frames` 缺参数仍返回 400。
+  - 用 Node 对 `live.ux` 脚本做 mock 测试（fetchBridge/storage/serverutil/定时器打桩）覆盖：关键帧模式进入、显示 `displayPic=liveFrame`、300 秒/60 秒间隔动态更新、未开播回退封面与重试、退出恢复普通页、无 roomId 提示、提示卡开关、普通 8000ms 轮询与看画面/看封面切换、服务器 3fps 帧切换、服务器失败自动回退关键帧、关键帧连续失败暂停刷新、`onDestroy` 清理全部定时器，共 40 项全部通过。
+  - 用真实图片字节模拟 MJPEG 流并随机切片，验证服务端 JPEG 解析器能正确切出连续帧。
+  - 真实网络核对：B 站 `get_info`、`get_status_info_by_uids`、`getRoomPlayInfo` 可访问，FLV 地址可拉到 FLV 头。
+- **未做**：真机手环显示效果与 3fps 实际帧率未测（本机无手环）；本机无 `ffmpeg` 且当前沙箱禁止 `spawn`（EPERM），未做完整 ffmpeg 拉流实跑，需部署带 ffmpeg 的服务器后验收。
+
+### 已知限制
+
+- 不配服务器时只有 B 站 `keyframe`，实测约 4~5 分钟更新一次（部分房间间隔不同），手环端最多做到「有新关键帧就立刻刷新」，无法达到 3fps；界面已如实标注，不假装流畅。
+- 服务器模式依赖自建服务器和 ffmpeg，并消耗服务器带宽/CPU（3fps 约 312×176 JPEG）；需要手环与服务器网络互通；公网 HTTPS 地址需填写完整协议。
+- B 站部分接口有风控（-352），直播流地址也有时效；`/api/live/status` 在 ffmpeg 退出后会返回错误并允许自动/手动重试，极少数加密/付费/隐藏直播间可能拿不到直播流。
+- 手环端每 330ms 轮询一次 JSON 再按 `seq` 拉图，实际观感受图片加载速度和网络影响，可能低于目标 3fps；服务器日志/错误会在界面显示为简短提示。
