@@ -296,3 +296,9 @@ node video-frame-server.js
 
 - src/Video/video.ux startFramePlayback / dvanceFrame：第 1 遍 25ms 快扫时，帧数提示改为「加载中 x/y 帧」（每 4 帧刷一次，沿用原来的 rameInfoText，不新增节点）；扫完进入正常速度后恢复显示「转码 y 帧」。
 - 构建通过，rpk 1,281,190 B。
+
+## 21:37 直播页「前往直播间」提示
+
+- 原因：上游 openInBrowser() 只是把底部 9px、30% 透明度的 
+ote 小字改成「请在手环浏览器中打开: live.bilibili.com/xxx」，手环上几乎看不到，看着像按钮没反应。手环本身也没有浏览器可以跳。
+- 改法：src/Live/live.ux 点击后弹出一个居中提示卡（「手环上没有浏览器」+ 地址 live.bilibili.com/<roomId> + 「知道了」关闭），未加载到房间号时提示稍后再试。构建通过，rpk 1,281,629 B。

@@ -44,6 +44,15 @@
     </div>
 
     <text class="note">{{note}}</text>
+
+    <div class="tip-mask" if="{{showBrowserTip}}">
+      <div class="tip-card">
+        <text class="tip-title">手环上没有浏览器</text>
+        <text class="tip-url">live.bilibili.com/{{roomId}}</text>
+        <text class="tip-hint">用手机浏览器打开这个地址看直播</text>
+        <text class="tip-ok" onclick="closeBrowserTip">知道了</text>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -77,7 +86,8 @@ export default {
     upFace: '/common/images/icon.png',
     upUid: '',
     retryTimer: null,
-    pollTimer: null
+    pollTimer: null,
+    showBrowserTip: false
   },
   onInit() {
     if (this.title === '') {
@@ -294,7 +304,14 @@ export default {
     }
   },
   openInBrowser() {
-    this.note = '请在手环浏览器中打开: live.bilibili.com/' + this.roomId
+    if (!this.roomId) {
+      this.note = '房间号尚未加载完成'
+      return
+    }
+    this.showBrowserTip = true
+  },
+  closeBrowserTip() {
+    this.showBrowserTip = false
   },
   openUpHome() {
     if (!this.upUid) {
@@ -489,5 +506,47 @@ export default {
   font-size: 9px;
   text-align: center;
   margin-top: 10px;
+}
+.tip-mask {
+  position: absolute;
+  left: 0px;
+  top: 120px;
+  width: 336px;
+  flex-direction: column;
+  align-items: center;
+}
+.tip-card {
+  width: 280px;
+  flex-direction: column;
+  align-items: center;
+  background-color: rgba(20,20,20,0.96);
+  border-radius: 14px;
+  padding: 14px 12px;
+  border-width: 1px;
+  border-color: rgba(251,114,153,0.6);
+}
+.tip-title {
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: bold;
+}
+.tip-url {
+  color: #fb7299;
+  font-size: 12px;
+  margin-top: 8px;
+}
+.tip-hint {
+  color: rgba(255,255,255,0.6);
+  font-size: 10px;
+  margin-top: 6px;
+  text-align: center;
+}
+.tip-ok {
+  color: #ffffff;
+  font-size: 12px;
+  background-color: #fb7299;
+  border-radius: 12px;
+  padding: 4px 18px;
+  margin-top: 12px;
 }
 </style>
