@@ -456,6 +456,23 @@ function bridgeFetch(options) {
 /**
  * 直接 fetch 降级 (使用 @system.fetch)
  */
+function parseJsonText(value) {
+  var current = value
+  var i = 0
+  // 真机上 responseType:'json' 可能返回字符串，个别场景还会二次编码
+  for (i = 0; i < 2; i++) {
+    if (typeof current !== 'string') break
+    var parsed = null
+    try {
+      parsed = JSON.parse(current)
+    } catch (e) {
+      break
+    }
+    current = parsed
+  }
+  return current
+}
+
 function directFetch(options) {
   var actualResponseType = options.responseType
   var needBytes = false
@@ -467,30 +484,43 @@ function directFetch(options) {
     url: options.url,
     responseType: actualResponseType || 'json',
     success: function(res) {
+      if (!res) res = { data: null }
       if (needBytes && res.data) {
         var bytes = null
-        if (res.data instanceof ArrayBuffer || res.data.byteLength !== undefined) {
+        if (typeof ArrayBuffer !== 'undefined' && res.data instanceof ArrayBuffer) {
           var u8 = new Uint8Array(res.data)
           bytes = []
           for (var bi2 = 0; bi2 < u8.length; bi2++) {
             bytes.push(u8[bi2])
           }
+        } else if (res.data.buffer && res.data.buffer.byteLength !== undefined && res.data.length !== undefined) {
+          var view = res.data instanceof Uint8Array ? res.data : new Uint8Array(res.data.buffer)
+          bytes = []
+          for (var bi3 = 0; bi3 < view.length; bi3++) {
+            bytes.push(view[bi3])
+          }
+        } else if (Object.prototype.toString.call(res.data) === '[object Array]') {
+          bytes = res.data.slice(0)
         } else if (typeof res.data === 'string') {
           bytes = []
           for (var i = 0; i < res.data.length; i++) {
             bytes.push(res.data.charCodeAt(i) & 0xff)
           }
         }
-        res.data = bytes
-      } else if (!needBytes && actualResponseType !== 'text' && typeof res.data === 'string') {
-        // 同一份响应只解析一次，调用方直接拿对象
-        try {
-          res.data = JSON.parse(res.data)
-        } catch (e) {}
+        res.data = bytes || []
+      } else if (!needBytes && actualResponseType !== 'text') {
+        // 兼容 @system.fetch 在真机上 responseType:'json' 返回字符串/对象两种行为
+        res.data = parseJsonText(res.data)
+      } else if (!needBytes && actualResponseType === 'text') {
+        // text 模式保持原始字符串，不做 JSON 解析
       }
       if (options.success) options.success(res)
     },
-    fail: options.fail
+    fail: function(err) {
+      if (options.fail) {
+        options.fail(err)
+      }
+    }
   }
   if (options.method) {
     fetchOpts.method = options.method
@@ -504,7 +534,13 @@ function directFetch(options) {
   if (options.timeout) {
     fetchOpts.timeout = options.timeout
   }
-  fetch.fetch(fetchOpts)
+  try {
+    fetch.fetch(fetchOpts)
+  } catch (e) {
+    if (options.fail) {
+      options.fail({ code: -1, message: 'direct fetch exception' })
+    }
+  }
 }
 
 // ============================================================

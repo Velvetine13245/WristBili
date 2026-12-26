@@ -5,3 +5,5 @@ build/
 .DS_Store
 *.log
 .temp_*
+.dsh-*
+dist-new/

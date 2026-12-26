@@ -382,7 +382,7 @@ export default {
     this.aid = d.aid || ''
     this.cid = d.cid || ''
     this.pic = d.pic || this.pic
-    this.currentFrame = this.pic
+    this.currentFrame = this.cleanImageUrl(this.pic) || this.currentFrame
     this.applyOwner(d.owner)
     this.applyStat(d.stat)
     this.desc = d.desc || ''
@@ -399,14 +399,11 @@ export default {
       url: 'https://api.bilibili.com/x/web-interface/view?bvid=' + this.bvid,
       responseType: 'json',
       success: function(res) {
-        var data = res.data
-        if (typeof data === 'string') {
-          data = JSON.parse(data)
-        }
+        var data = self.parseJsonData(res.data)
         if (data && data.data) {
           var compact = self.pickViewData(data.data)
-          cache.set(cacheKey, compact, 10 * 60 * 1000)
           self.applyViewInfo(compact)
+          cache.set(cacheKey, compact, 10 * 60 * 1000)
         }
       },
       fail: function() {}
@@ -448,14 +445,11 @@ export default {
       url: 'https://api.bilibili.com/x/web-interface/view?bvid=' + this.bvid,
       responseType: 'json',
       success: function(res) {
-        var data = res.data
-        if (typeof data === 'string') {
-          data = JSON.parse(data)
-        }
+        var data = self.parseJsonData(res.data)
         if (data && data.data) {
           var compact = self.pickViewData(data.data)
-          cache.set(cacheKey, compact, 10 * 60 * 1000)
           self.applyViewSummary(compact)
+          cache.set(cacheKey, compact, 10 * 60 * 1000)
         }
       },
       fail: function() {}
@@ -468,10 +462,23 @@ export default {
     if (url.indexOf('http') !== 0 && url.indexOf('//') === 0) {
       url = 'https:' + url
     }
+    if (url.indexOf('http://') === 0 && (url.indexOf('hdslb.com') > 0 || url.indexOf('biliimg.com') > 0)) {
+      url = 'https://' + url.substring(7)
+    }
     if (url.indexOf('@') > 0) {
       url = url.split('@')[0]
     }
     return url
+  },
+  parseJsonData(data) {
+    if (typeof data !== 'string') {
+      return data
+    }
+    try {
+      return JSON.parse(data)
+    } catch (e) {
+      return null
+    }
   },
   buildStandardCoverUrl(url) {
     var cover = this.cleanImageUrl(url)
@@ -789,10 +796,7 @@ export default {
       responseType: 'json',
       timeout: 15000,
       success: function(res) {
-        var data = res.data
-        if (typeof data === 'string') {
-          data = JSON.parse(data)
-        }
+        var data = self.parseJsonData(res.data)
         if (data && data.code === 0 && data.data) {
           var d = data.data
           var urls = []
@@ -802,6 +806,9 @@ export default {
               var url = d.image[i]
               if (url.indexOf('//') === 0) {
                 url = 'https:' + url
+              }
+              if (url.indexOf('http://') === 0 && (url.indexOf('hdslb.com') > 0 || url.indexOf('biliimg.com') > 0)) {
+                url = 'https://' + url.substring(7)
               }
               if (url.indexOf('http') === 0) {
                 urls.push(url)
@@ -818,8 +825,8 @@ export default {
               urls: urls,
               indexList: indexArr
             }
-            cache.set(cacheKey, shot, 30 * 60 * 1000)
             self.applyShotData(shot)
+            cache.set(cacheKey, shot, 30 * 60 * 1000)
             return
           }
         }
@@ -933,7 +940,7 @@ export default {
     var self = this
     this.frameTimer = setInterval(function() {
       self.advanceFrame()
-    }, interval)
+    }, interval || 700)
   },
   advanceFrame() {
     if (this.isPaused || this.frameList.length === 0) return
@@ -944,6 +951,8 @@ export default {
       if (this.playCount >= 1) {
         // 第1遍完成，第2遍恢复正常速度
         this.showFullscreenBtn = true
+        this.currentFrame = this.frameList[this.frameIndex]
+        this.updateProgress(true)
         this.startFrameTimer(700)
         return
       }

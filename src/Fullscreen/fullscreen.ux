@@ -2,9 +2,9 @@
   <div class="page">
     <div class="player-area">
       <image class="player-img" src="{{currentFrame}}" />
-      <image class="frame-preload" src="{{preloadFrame1}}" />
-      <image class="frame-preload" src="{{preloadFrame2}}" />
-      <image class="frame-preload" src="{{preloadFrame3}}" />
+      <image class="frame-preload" src="{{preloadFrame1}}" if="{{preloadFrame1}}" />
+      <image class="frame-preload" src="{{preloadFrame2}}" if="{{preloadFrame2}}" />
+      <image class="frame-preload" src="{{preloadFrame3}}" if="{{preloadFrame3}}" />
       <div class="danmaku-layer" if="{{showDanmaku}}">
         <text class="dm-item" for="{{item in activeDanmaku}}" style="left: {{item.left}}px; top: {{item.top}}px;">{{item.text}}</text>
       </div>
@@ -159,9 +159,9 @@ export default {
   },
   onShow() {
     this.applyKeepScreenOn()
-    if (this.pageReady) {
-      this.resumeTimersAfterShow()
-    }
+    this.pageReady = true
+    this.tryStartPlayback()
+    this.resumeTimersAfterShow()
   },
   onHide() {
     this.pauseTimersForHide()
@@ -293,10 +293,23 @@ export default {
     if (url.indexOf('http') !== 0 && url.indexOf('//') === 0) {
       url = 'https:' + url
     }
+    if (url.indexOf('http://') === 0 && (url.indexOf('hdslb.com') > 0 || url.indexOf('biliimg.com') > 0)) {
+      url = 'https://' + url.substring(7)
+    }
     if (url.indexOf('@') > 0) {
       url = url.split('@')[0]
     }
     return url
+  },
+  parseJsonData(data) {
+    if (typeof data !== 'string') {
+      return data
+    }
+    try {
+      return JSON.parse(data)
+    } catch (e) {
+      return null
+    }
   },
   loadCidThenShot() {
     var self = this
@@ -335,8 +348,7 @@ export default {
       url: 'https://api.bilibili.com/x/web-interface/view?bvid=' + this.bvid,
       responseType: 'json',
       success: function(res) {
-        var data = res.data
-        if (typeof data === 'string') data = JSON.parse(data)
+        var data = self.parseJsonData(res.data)
         if (data && data.data) {
           var d = data.data
           var compact = {
@@ -347,10 +359,10 @@ export default {
             desc: d.desc || '',
             duration: d.duration || 0,
             owner: d.owner ? { name: d.owner.name || '', mid: d.owner.mid ? '' + d.owner.mid : '', face: d.owner.face || '' } : null,
-            stat: d.stat ? { view: d.stat.view || 0, like: d.stat.like || 0, coin: d.stat.coin || 0, favorite: d.stat.favorite || 0 } : null
-          }
-          cache.set(cacheKey, compact, 10 * 60 * 1000)
+              stat: d.stat ? { view: d.stat.view || 0, like: d.stat.like || 0, coin: d.stat.coin || 0, favorite: d.stat.favorite || 0 } : null
+            }
           self.applyViewData(compact)
+          cache.set(cacheKey, compact, 10 * 60 * 1000)
         }
       },
       fail: function() {}
@@ -368,10 +380,7 @@ export default {
           responseType: 'json',
           timeout: 30000,
           success: function(res) {
-            var data = res.data
-            if (typeof data === 'string') {
-              data = JSON.parse(data)
-            }
+            var data = self.parseJsonData(res.data)
             if (data && data.sessionId) {
               self.serverSessionId = data.sessionId
               if (data.status === 'ready' && data.frames && data.frames.length > 0) {
@@ -391,10 +400,7 @@ export default {
           responseType: 'json',
           timeout: 30000,
           success: function(res) {
-            var data = res.data
-            if (typeof data === 'string') {
-              data = JSON.parse(data)
-            }
+            var data = self.parseJsonData(res.data)
             if (data && data.sessionId) {
               self.serverSessionId = data.sessionId
               if (data.status === 'ready' && data.frames && data.frames.length > 0) {
@@ -431,10 +437,7 @@ export default {
         responseType: 'json',
         timeout: 10000,
         success: function(res) {
-          var data = res.data
-          if (typeof data === 'string') {
-            data = JSON.parse(data)
-          }
+          var data = self.parseJsonData(res.data)
           if (data && data.status === 'ready' && data.frames && data.frames.length > 0) {
             clearInterval(self.serverPollTimer)
             self.serverPollTimer = null
@@ -498,8 +501,7 @@ export default {
       responseType: 'json',
       timeout: 15000,
       success: function(res) {
-        var data = res.data
-        if (typeof data === 'string') data = JSON.parse(data)
+        var data = self.parseJsonData(res.data)
         if (data && data.code === 0 && data.data) {
           var d = data.data
           var urls = []
@@ -508,6 +510,9 @@ export default {
             for (i = 0; i < d.image.length; i++) {
               var url = d.image[i]
               if (url.indexOf('//') === 0) url = 'https:' + url
+              if (url.indexOf('http://') === 0 && (url.indexOf('hdslb.com') > 0 || url.indexOf('biliimg.com') > 0)) {
+                url = 'https://' + url.substring(7)
+              }
               if (url.indexOf('http') === 0) urls.push(url)
             }
           }
@@ -521,8 +526,8 @@ export default {
               urls: urls,
               indexList: indexArr
             }
-            cache.set(cacheKey, shot, 30 * 60 * 1000)
             self.applyShotData(shot)
+            cache.set(cacheKey, shot, 30 * 60 * 1000)
             return
           }
         }

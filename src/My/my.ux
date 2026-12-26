@@ -16,7 +16,12 @@
     </div>
 
     <div class="qr-card" if="{{showLogin}}">
-      <image class="qr-img" src="{{qrImg}}" />
+      <div class="qr-box" if="{{qrReady}}" style="width: {{qrSize}}px; height: {{qrSize}}px;">
+        <div class="qr-dot" for="{{dot in qrDots}}" style="left: {{dot.x}}px; top: {{dot.y}}px; width: {{dot.w}}px; height: {{dot.h}}px;"></div>
+      </div>
+      <div class="qr-placeholder" if="{{!qrReady}}">
+        <text class="qr-placeholder-text">{{loginStatus}}</text>
+      </div>
       <text class="qr-title">用 B站 客户端扫码</text>
       <text class="qr-sub">{{loginStatus}}</text>
     </div>
@@ -26,7 +31,7 @@
       <div class="mini-btn pink" onclick="checkLoginNow"><text class="mini-text white">检查登录</text></div>
     </div>
     <div class="login-wide" if="{{showLogin}}" onclick="switchQrSource">
-      <text class="mini-text">二维码不显示？切换二维码源</text>
+      <text class="mini-text">二维码不显示？点此重绘</text>
     </div>
     <div class="login-wide" if="{{showLogin}}" onclick="useSavedCookie">
       <text class="mini-text">已导入 Cookie？点这里登录</text>
@@ -88,6 +93,7 @@
 import router from '@system.router'
 import fetch from '@system.fetch'
 import storage from '@system.storage'
+import qrgen from '../common/scripts/qrgen'
 
 export default {
   private: {
@@ -96,9 +102,10 @@ export default {
     status: '等待读取账号数据',
     loginStatus: '正在生成二维码...',
     qrUrl: '',
-    qrImg: '/common/images/icon.png',
+    qrDots: [],
+    qrSize: 0,
+    qrReady: false,
     authCode: '',
-    qrSource: 0,
     timer: null,
     cookie: '',
     showLogin: true,
@@ -308,8 +315,12 @@ export default {
           self.qrUrl = data.data.url
           self.authCode = data.data.auth_code
           self.updateQrImage()
-          self.loginStatus = '请用 B站 客户端扫码'
-          self.startPoll()
+          if (self.qrReady) {
+            self.loginStatus = '请用 B站 客户端扫码'
+            self.startPoll()
+          } else {
+            self.loginStatus = '本地二维码生成失败，请刷新重试'
+          }
         } else {
           self.loginStatus = '二维码接口错误: ' + (data ? data.code : 'null')
           self.schedulePageTimer(function() { self.createQr() }, 2000)
@@ -322,26 +333,34 @@ export default {
     })
   },
   updateQrImage() {
-    var encoded = encodeURIComponent(this.qrUrl)
-    if (this.qrSource === 0) {
-      this.qrImg = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encoded
-    } else if (this.qrSource === 1) {
-      this.qrImg = 'https://quickchart.io/qr?size=220&margin=1&text=' + encoded
-    } else {
-      this.qrImg = 'https://chart.googleapis.com/chart?cht=qr&chs=220x220&chl=' + encoded
+    this.qrReady = false
+    this.qrDots = []
+    if (!this.qrUrl) {
+      return
     }
+    var result = null
+    try {
+      result = qrgen.encode(this.qrUrl, 208)
+    } catch (e) {
+      result = null
+    }
+    if (!result || !result.dots || result.dots.length === 0) {
+      this.loginStatus = '本地二维码生成失败，请刷新重试'
+      return
+    }
+    this.qrSize = result.sizePx
+    this.qrDots = result.dots
+    this.qrReady = true
   },
   switchQrSource() {
     if (!this.qrUrl) {
       this.createQr()
       return
     }
-    this.qrSource = this.qrSource + 1
-    if (this.qrSource > 2) {
-      this.qrSource = 0
-    }
     this.updateQrImage()
-    this.loginStatus = '已切换二维码源 ' + (this.qrSource + 1)
+    if (this.qrReady) {
+      this.loginStatus = '已重新绘制本地二维码'
+    }
   },
   startPoll() {
     var self = this
@@ -749,10 +768,26 @@ export default {
   justify-content: center;
   flex-direction: column;
 }
-.qr-img {
+.qr-box {
+  position: relative;
+  background-color: #ffffff;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.qr-dot {
+  position: absolute;
+  background-color: #111111;
+}
+.qr-placeholder {
   width: 208px;
   height: 208px;
-  border-radius: 10px;
+  justify-content: center;
+  align-items: center;
+}
+.qr-placeholder-text {
+  color: #ffffff;
+  font-size: 13px;
+  text-align: center;
 }
 .qr-title {
   color: #ffffff;

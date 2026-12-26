@@ -177,3 +177,37 @@
 - 缓存层持久化 key 使用 `bc1_` 哈希键（避免超长/中文 key），并在“清除缓存”页接入 `clearAll()`；若希望“清除缓存”同时统计/展示这部分缓存大小，可后续补 UI 文案/统计。
 - 缓存旁路：`Home` 的刷新/重试已绕过缓存；`Video/Comments/Search/Fullscreen` 提供 `cacheBypass` 属性（或 `force` 参数）可关闭读缓存，但当前这些页面没有“下拉刷新”按钮，仅保留开关能力。
 - 弹幕 `tickDanmaku` 按需求改为原地修改 item 字段、仅在成员增删时通知数组；若真机 Vela 深层字段修改不触发重绘导致弹幕不移动，请反馈，可改回每 tick 通知（代价是增加少量数组分配）。
+
+---
+
+## 真机回归修复
+
+日期：2026-12-26 晚（针对真机反馈：视频/全屏帧画面不显示、登录/账号二维码加载不出来）
+
+### 根因结论
+
+1. **二维码依赖外网图片服务**：`Login/login.ux`、`My/my.ux` 以及同样带二维码的 `WatchOnPhone/watchonphone.ux` 都把二维码交给 `api.qrserver.com` / `quickchart.io` / `chart.googleapis.com` 在线生成；手环网络里这些域名不可达，所以登录二维码必然加载失败。
+2. **帧数据被缓存写入链路阻断**：`Video/video.ux`、`Fullscreen/fullscreen.ux` 在拿到 `videoshot` 后先调用 `cache.set('shot_<cid>', ...)`，再调用 `applyShotData()` 构建 `frameList`；原 `cachestore.js` 把完整 `shot`/`view` JSON 直接写入 Vela `@system.storage` 单个 key，真机上单值长度有限、写入可能失败或抛异常，且缓存读取没有超时兜底。一旦 `cache.set` 或 storage 回调异常，帧数据就不会落地，表现为进入视频/全屏页一直看不到帧画面。另外 View 详情缓存也存在同样的“先写缓存、后应用数据”顺序。
+3. **首屏/恢复时序与边界问题**：Fullscreen 新增的 3 个隐藏预加载 `<image>` 初始 `src` 为空字符串；`Fullscreen.onShow` 未重新确保 `pageReady/tryStartPlayback()`；`Video.advanceFrame` 在首轮播放结束回绕时直接 `return`，会跳过第 0 帧；`fetchbridge.directFetch` 对真机 `responseType:'json'` 返回字符串/对象的差异处理不够稳；视频帧 URL 只升级了 `//` 未处理 `http://` 的 B 站图床地址。
+4. **图片资源核对**：重新全仓核对删除清单和动态/拼接引用，`level_bili_0..6.png`、`splash/splash_01..10.jpg`、`icon.png`、`icon_back.jpg`、`settings_server.jpg` 等实际引用均存在；`level_0..6.png`、`loading.jpg`、`error_network.png` 等确实无任何代码/模板/CSS 引用，本次未恢复未引用文件，也未删除任何功能。
+
+### 改动文件与修法
+
+| 文件 | 改动 | 原因 / 修法 |
+|---|---|---|
+| `src/common/scripts/qrgen.js`（新增） | 本地纯 JS QR 生成器：Byte 模式、ECC M、Version 1-12，含 Reed-Solomon、定位/校正图形、格式/版本信息、8 种掩码评分和横向合并暗块渲染数据 | 不依赖任何外网服务；实测与 `qrcode` 库强制 Byte 模式下版本 1/4/5/8/9/12 矩阵逐位一致（含 80/130/169/170/270 字节 URL 及中文/emoji） |
+| `src/Login/login.ux` | 用本地 `qrDots/qrSize` 点阵 `<div>` 替换在线 `<image>`；`updateQrImage()` 改为调用 `qrgen.encode(this.qrUrl)`；`switchQrSource` 改为本地重绘；增加生成失败提示；更新文案 | 二维码完全离线生成，登录页扫码可用 |
+| `src/My/my.ux` | 同上接入本地二维码生成；保留刷新/检查登录/已导入 Cookie 流程 | 未登录状态下账号页可直接显示离线二维码 |
+| `src/WatchOnPhone/watchonphone.ux` | 同步将 `api.qrserver.com` 替换为 `qrgen.encode(watchUrl, 160)` 本地点阵 | 保留“手机上看/手机看直播”功能，且不再依赖外网二维码图片 |
+| `src/common/scripts/cachestore.js` | 重写持久化：大值按 240 字符分片写入 `bc1_<hash>_0..n`、元信息放 `bc1_<hash>`；读写全部 try/catch 包裹，失败只当未命中；读取加 1.5s 超时兜底；索引更新串行化；保留 TTL/内存命中/`peek`/`remove`/`clearAll` 接口 | 避免 Vela storage 单值长度限制、写入失败、并发索引竞态和不完整数据阻断页面；任何缓存异常都不再影响帧播放/页面流程 |
+| `src/Fullscreen/fullscreen.ux` | 预加载 `<image>` 增加 `if` 条件避免空 `src`；`onShow` 重新执行 `tryStartPlayback()/resumeTimersAfterShow()`；`fetchViewThenShot`/`fetchVideoShot` 先 `applyViewData/applyShotData` 再 `cache.set`；新增安全 JSON 解析；B 站图床 `http://` 升级 `https://` | 修复帧数据被缓存写入阻断、页面恢复不启动帧 timer、空预加载图影响首屏、真机 JSON 返回值差异与明文图床 URL 问题 |
+| `src/Video/video.ux` | 与全屏页同样调整缓存写入顺序与安全 JSON 解析；`applyViewInfo` 用 `cleanImageUrl` 清理封面；`startFrameTimer` 增加默认间隔；`advanceFrame` 首轮回绕时同步更新第 0 帧与进度；B 站图床 `http://` 升级 `https://` | 修复视频页帧播放回绕跳过第 0 帧、缓存写入/解析异常导致不构建帧列表，以及封面/帧 URL 兼容性问题 |
+| `src/common/scripts/fetchbridge.js` | `directFetch` 抽出 `parseJsonText`：兼容 `@system.fetch` 对 `responseType:'json'` 返回字符串/对象及二次编码；`bytes` 兼容 ArrayBuffer/TypedArray/Array/string；捕获 `fetch.fetch` 同步异常并回调 `fail`；`text` 保持原文 | 修复真机直连模式下 JSON 响应差异、字节响应边界与同步异常；保留网桥可选路径不变 |
+
+### 验证与构建
+
+- 本地测试：`qrgen.js` 与 `node_modules/qrcode` 强制 Byte 模式逐位对拍通过；`cachestore.js` 用 1KB 单值上限的异步 mock storage 测试大对象分片回读、TTL 过期、写入失败不抛异常、clearAll 清理全部通过。
+- 构建：在受限环境下使用工作区内镜像目录执行 `npm run build`（`aiot build` 需要向项目上级创建 `.temp_*`，且本机 `node` shim 是 Electron 而非真实 Node，已用 `G:\node\node.exe` 环境变量路径规避），编译通过并产出 `com.example.band.bilibili.lite.debug.2.1.0.rpk`，大小 **1,093,487 字节**。
+- **产物位置说明**：本会话 DSH 沙箱对既有 `G:\projects\wristbili-optimize\dist` 目录没有写入授权（向其中复制/新建文件均被拒绝，且无权重启目录）；新构建的 rpk 已保存到工作区可写目录 `dist-new\com.example.band.bilibili.lite.debug.2.1.0.rpk`。需在本会话临时切换「完全权限」(full access) 后执行：
+  `Copy-Item -Force dist-new\com.example.band.bilibili.lite.debug.2.1.0.rpk dist\com.example.band.bilibili.lite.debug.2.1.0.rpk`
+  即可把新产物放回 `dist\`。
