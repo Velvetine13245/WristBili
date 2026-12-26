@@ -39,9 +39,34 @@ export default {
     status: '正在生成二维码...',
     timer: null,
     appkey: '4409e2ce8ffd12b8',
-    appsec: '59b43e04ad6965f34319062b478f83dd'
+    appsec: '59b43e04ad6965f34319062b478f83dd',
+    pageTimer: null
   },
   onShow() {
+    if (this.authCode && !this.timer) {
+      this.startPoll()
+    }
+  },
+  onHide() {
+    if (this.timer) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
+    this.clearPageTimer()
+  },
+  schedulePageTimer(fn, delay) {
+    var self = this
+    this.clearPageTimer()
+    this.pageTimer = setTimeout(function() {
+      self.pageTimer = null
+      fn()
+    }, delay)
+  },
+  clearPageTimer() {
+    if (this.pageTimer) {
+      clearTimeout(this.pageTimer)
+      this.pageTimer = null
+    }
   },
   onInit() {
     this.createQr()
@@ -191,7 +216,7 @@ export default {
             data = JSON.parse(data)
           } catch (e) {
             self.status = '数据解析异常，重试中...'
-            setTimeout(function() { self.createQr() }, 2000)
+            self.schedulePageTimer(function() { self.createQr() }, 2000)
             return
           }
         }
@@ -204,12 +229,12 @@ export default {
           self.startPoll()
         } else {
           self.status = '二维码接口错误: ' + (data ? data.code : 'null')
-          setTimeout(function() { self.createQr() }, 2000)
+          self.schedulePageTimer(function() { self.createQr() }, 2000)
         }
       },
       fail: function() {
         self.status = '二维码生成失败，自动重试...'
-        setTimeout(function() { self.createQr() }, 2000)
+        self.schedulePageTimer(function() { self.createQr() }, 2000)
       }
     })
   },
@@ -298,13 +323,13 @@ export default {
               storage.set({ key: 'bili_mid', value: '' + data.data.mid })
             }
             self.status = '登录成功！'
-            setTimeout(function() {
+            self.schedulePageTimer(function() {
               router.back()
             }, 1000)
           } else {
             self.status = 'Cookie提取失败，请重新扫码'
             self.authCode = ''
-            setTimeout(function() {
+            self.schedulePageTimer(function() {
               self.createQr()
             }, 1500)
           }
@@ -349,6 +374,7 @@ export default {
       clearInterval(this.timer)
       this.timer = null
     }
+    this.clearPageTimer()
   }
 }
 </script>

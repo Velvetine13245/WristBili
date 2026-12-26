@@ -103,11 +103,29 @@ export default {
     imgXSize: 160,
     imgYSize: 90,
     indexList: [],
-    frameList: []
+    frameList: [],
+    buildTimer: null,
+    vibrateTimer: null
   },
   onInit() {
     this.displayPic = this.cleanImageUrl(this.pic) || '/common/images/icon.png'
     this.startDownload()
+  },
+  onHide() {
+    this.clearPageTimers()
+  },
+  onDestroy() {
+    this.clearPageTimers()
+  },
+  clearPageTimers() {
+    if (this.buildTimer) {
+      clearTimeout(this.buildTimer)
+      this.buildTimer = null
+    }
+    if (this.vibrateTimer) {
+      clearTimeout(this.vibrateTimer)
+      this.vibrateTimer = null
+    }
   },
   cleanImageUrl(url) {
     if (!url) return ''
@@ -284,7 +302,11 @@ export default {
     this.progressPercent = 60
     this.progressWidth = 187
 
-    setTimeout(function() {
+    if (this.buildTimer) {
+      clearTimeout(this.buildTimer)
+    }
+    this.buildTimer = setTimeout(function() {
+      self.buildTimer = null
       self._doBuildFrames()
     }, 300)
   },
@@ -385,6 +407,7 @@ export default {
     })
   },
   doVibrate() {
+    var self = this
     try {
       vibrator.vibrate({ mode: 'long' })
     } catch (e) {
@@ -392,7 +415,11 @@ export default {
         vibrator.vibrate()
       } catch (e2) {}
     }
-    setTimeout(function() {
+    if (this.vibrateTimer) {
+      clearTimeout(this.vibrateTimer)
+    }
+    this.vibrateTimer = setTimeout(function() {
+      self.vibrateTimer = null
       try {
         vibrator.vibrate({ mode: 'short' })
       } catch (e) {
@@ -429,6 +456,7 @@ export default {
     this.proceedWithCid()
   },
   back() {
+    this.clearPageTimers()
     router.back()
   }
 }

@@ -75,6 +75,7 @@ import fetch from '@system.fetch'
 import storage from '@system.storage'
 import brightness from '@system.brightness'
 import fetchBridge from '../common/scripts/fetchbridge'
+import cache from '../common/scripts/cachestore'
 
 export default {
   private: {
@@ -148,7 +149,13 @@ export default {
     imgYSize: 90,
     indexList: [],
     pageReady: false,
-    framesReady: false
+    framesReady: false,
+    frameProgressTick: 0,
+    retryTimers: [],
+    cacheBypass: false,
+    serverPollAddr: '',
+    serverPollSession: '',
+    serverPollActive: false
   },
   onInit() {
     if (this.title === '') {
@@ -178,7 +185,22 @@ export default {
       } else {
         this.loadPlaySource()
       }
+    } else if (this.frameList.length > 0 && !this.frameTimer && !this.isPaused) {
+      // 从其他页面返回时恢复帧播放
+      this.startFrameTimer(this.playCount >= 1 ? 700 : 25)
     }
+    if (this.serverPollActive && !this.serverPollTimer && this.serverPollAddr && this.serverPollSession) {
+      this.pollServerStatus(this.serverPollAddr, this.serverPollSession)
+    }
+  },
+  onHide() {
+    this.stopFrameTimer()
+    if (this.serverPollTimer) {
+      this.serverPollActive = true
+      clearInterval(this.serverPollTimer)
+      this.serverPollTimer = null
+    }
+    this.clearRetryTimers()
   },
   applyKeepScreenOn() {
     storage.get({
@@ -327,7 +349,51 @@ export default {
     }
     this.loadViewInfo()
   },
-  loadViewInfo() {
+  pickViewData(d) {
+    if (!d) return null
+    return {
+      aid: d.aid ? '' + d.aid : '',
+      cid: d.cid ? '' + d.cid : '',
+      title: d.title || '',
+      pic: d.pic || '',
+      desc: d.desc || '',
+      owner: d.owner ? { name: d.owner.name || '', mid: d.owner.mid ? '' + d.owner.mid : '', face: d.owner.face || '' } : null,
+      stat: d.stat ? { view: d.stat.view || 0, like: d.stat.like || 0, coin: d.stat.coin || 0, favorite: d.stat.favorite || 0 } : null
+    }
+  },
+  loadViewInfo(force) {
+    var self = this
+    if (!this.bvid) return
+    var cacheKey = 'view_' + this.bvid
+    if (!force && !this.cacheBypass) {
+      cache.get(cacheKey, function(cached) {
+        if (cached && cached.cid) {
+          self.applyViewInfo(cached)
+          return
+        }
+        self.fetchViewInfo(cacheKey)
+      })
+      return
+    }
+    this.fetchViewInfo(cacheKey)
+  },
+  applyViewInfo(d) {
+    if (!d) return
+    this.aid = d.aid || ''
+    this.cid = d.cid || ''
+    this.pic = d.pic || this.pic
+    this.currentFrame = this.pic
+    this.applyOwner(d.owner)
+    this.applyStat(d.stat)
+    this.desc = d.desc || ''
+    if (!this.title || this.title === '手环上看 B 站是什么体验？') {
+      this.title = d.title || this.title
+    }
+    this.applyPlayMode()
+    this.loadPlayUrl()
+    this.loadCommentsForCache()
+  },
+  fetchViewInfo(cacheKey) {
     var self = this
     fetchBridge.fetch({
       url: 'https://api.bilibili.com/x/web-interface/view?bvid=' + this.bvid,
@@ -338,24 +404,12 @@ export default {
           data = JSON.parse(data)
         }
         if (data && data.data) {
-          self.aid = data.data.aid ? '' + data.data.aid : ''
-          self.cid = data.data.cid ? '' + data.data.cid : ''
-          self.pic = data.data.pic || self.pic
-          self.currentFrame = self.pic
-          self.applyOwner(data.data.owner)
-          self.applyStat(data.data.stat)
-          self.desc = data.data.desc || ''
-          if (!self.title || self.title === '手环上看 B 站是什么体验？') {
-            self.title = data.data.title || self.title
-          }
-          self.applyPlayMode()
-          self.loadPlayUrl()
-          self.loadCommentsForCache()
-        } else {
+          var compact = self.pickViewData(data.data)
+          cache.set(cacheKey, compact, 10 * 60 * 1000)
+          self.applyViewInfo(compact)
         }
       },
-      fail: function() {
-      }
+      fail: function() {}
     })
   },
   loadAidInfo() {
@@ -363,6 +417,33 @@ export default {
     if (!this.bvid || this.aid) {
       return
     }
+    var cacheKey = 'view_' + this.bvid
+    if (!this.cacheBypass) {
+      cache.get(cacheKey, function(cached) {
+        if (cached && cached.aid) {
+          self.applyViewSummary(cached)
+          return
+        }
+        self.fetchViewSummary(cacheKey)
+      })
+      return
+    }
+    this.fetchViewSummary(cacheKey)
+  },
+  applyViewSummary(d) {
+    if (!d) return
+    this.aid = d.aid || ''
+    if (!this.cid) {
+      this.cid = d.cid || ''
+    }
+    if (d.pic) {
+      this.pic = d.pic
+    }
+    this.applyOwner(d.owner)
+    this.applyStat(d.stat)
+  },
+  fetchViewSummary(cacheKey) {
+    var self = this
     fetchBridge.fetch({
       url: 'https://api.bilibili.com/x/web-interface/view?bvid=' + this.bvid,
       responseType: 'json',
@@ -372,15 +453,9 @@ export default {
           data = JSON.parse(data)
         }
         if (data && data.data) {
-          self.aid = data.data.aid ? '' + data.data.aid : ''
-          if (!self.cid) {
-            self.cid = data.data.cid ? '' + data.data.cid : ''
-          }
-          if (data.data.pic) {
-            self.pic = data.data.pic
-          }
-          self.applyOwner(data.data.owner)
-          self.applyStat(data.data.stat)
+          var compact = self.pickViewData(data.data)
+          cache.set(cacheKey, compact, 10 * 60 * 1000)
+          self.applyViewSummary(compact)
         }
       },
       fail: function() {}
@@ -610,12 +685,16 @@ export default {
     if (self.serverPollTimer) {
       clearInterval(self.serverPollTimer)
     }
+    self.serverPollAddr = addr
+    self.serverPollSession = sessionId
+    self.serverPollActive = true
     var pollCount = 0
     self.serverPollTimer = setInterval(function() {
       pollCount = pollCount + 1
       if (pollCount > 60) {
         clearInterval(self.serverPollTimer)
         self.serverPollTimer = null
+        self.serverPollActive = false
         self.frameInfoText = '服务器解码超时'
         self.showCoverOnly()
         return
@@ -632,10 +711,12 @@ export default {
           if (data && data.status === 'ready' && data.frames && data.frames.length > 0) {
             clearInterval(self.serverPollTimer)
             self.serverPollTimer = null
+            self.serverPollActive = false
             self.buildServerFrameList(addr, data.frames)
           } else if (data && data.status === 'error') {
             clearInterval(self.serverPollTimer)
             self.serverPollTimer = null
+            self.serverPollActive = false
             self.frameInfoText = '服务器解码失败: ' + (data.error || '未知错误')
             self.showCoverOnly()
           } else {
@@ -674,6 +755,35 @@ export default {
       this.showCoverOnly()
       return
     }
+    var cacheKey = 'shot_' + this.cid
+    if (!this.cacheBypass) {
+      cache.get(cacheKey, function(cached) {
+        if (cached && cached.urls && cached.urls.length > 0) {
+          self.applyShotData(cached)
+          return
+        }
+        self.fetchVideoShot(cacheKey)
+      })
+      return
+    }
+    this.fetchVideoShot(cacheKey)
+  },
+  applyShotData(d) {
+    if (!d) return
+    this.imgXLen = d.imgXLen || 10
+    this.imgYLen = d.imgYLen || 10
+    this.imgXSize = d.imgXSize || 160
+    this.imgYSize = d.imgYSize || 90
+    this.spriteUrls = d.urls || []
+    this.indexList = d.indexList || []
+    if (this.spriteUrls.length > 0) {
+      this.buildTranscodeFrames()
+    } else {
+      this.showCoverOnly()
+    }
+  },
+  fetchVideoShot(cacheKey) {
+    var self = this
     fetchBridge.fetch({
       url: 'https://api.bilibili.com/x/player/videoshot?bvid=' + this.bvid + '&cid=' + this.cid + '&index=1',
       responseType: 'json',
@@ -685,10 +795,6 @@ export default {
         }
         if (data && data.code === 0 && data.data) {
           var d = data.data
-          self.imgXLen = d.img_x_len || 10
-          self.imgYLen = d.img_y_len || 10
-          self.imgXSize = d.img_x_size || 160
-          self.imgYSize = d.img_y_size || 90
           var urls = []
           if (d.image && d.image.length > 0) {
             var i = 0
@@ -704,9 +810,16 @@ export default {
           }
           var indexArr = d.index || []
           if (urls.length > 0) {
-            self.spriteUrls = urls
-            self.indexList = indexArr
-            self.buildTranscodeFrames()
+            var shot = {
+              imgXLen: d.img_x_len || 10,
+              imgYLen: d.img_y_len || 10,
+              imgXSize: d.img_x_size || 160,
+              imgYSize: d.img_y_size || 90,
+              urls: urls,
+              indexList: indexArr
+            }
+            cache.set(cacheKey, shot, 30 * 60 * 1000)
+            self.applyShotData(shot)
             return
           }
         }
@@ -780,13 +893,11 @@ export default {
     } else {
       this.currentFrame = '/common/images/icon.png'
     }
-    if (this.frameTimer) {
-      clearInterval(this.frameTimer)
-      this.frameTimer = null
-    }
+    this.stopFrameTimer()
     this.frameList = []
     this.frameIndex = 0
     this.playCount = 0
+    this.frameProgressTick = 0
     this.showProgressBar = false
     this.showFullscreenBtn = false
     this.showFrameInfo = false
@@ -794,71 +905,80 @@ export default {
     this.progressWidth = 0
   },
   startFramePlayback() {
-    var self = this
     if (this.frameList.length === 0) {
       return
     }
-    if (this.frameTimer) {
-      clearInterval(this.frameTimer)
-      this.frameTimer = null
-    }
+    this.stopFrameTimer()
     this.frameIndex = 0
     this.playCount = 0
+    this.frameProgressTick = 0
     this.isPaused = false
     this.pauseIcon = '/common/images/vid_pause_new.png'
     this.pauseLabel = '暂停'
     this.currentFrame = this.frameList[0]
     this.showFullscreenBtn = false
-    this.updateProgress()
+    this.updateProgress(true)
     // 第1遍：25ms 快速扫过，第2遍恢复正常速度
+    this.startFrameTimer(25)
+  },
+  stopFrameTimer() {
+    if (this.frameTimer) {
+      clearInterval(this.frameTimer)
+      this.frameTimer = null
+    }
+  },
+  startFrameTimer(interval) {
+    this.stopFrameTimer()
+    if (this.frameList.length === 0) return
+    var self = this
     this.frameTimer = setInterval(function() {
-      if (self.isPaused) {
+      self.advanceFrame()
+    }, interval)
+  },
+  advanceFrame() {
+    if (this.isPaused || this.frameList.length === 0) return
+    this.frameIndex = this.frameIndex + 1
+    if (this.frameIndex >= this.frameList.length) {
+      this.frameIndex = 0
+      this.playCount = this.playCount + 1
+      if (this.playCount >= 1) {
+        // 第1遍完成，第2遍恢复正常速度
+        this.showFullscreenBtn = true
+        this.startFrameTimer(700)
         return
       }
-      self.frameIndex = self.frameIndex + 1
-      if (self.frameIndex >= self.frameList.length) {
-        self.frameIndex = 0
-        self.playCount = self.playCount + 1
-        if (self.playCount >= 1) {
-          // 第1遍完成，第2遍恢复正常速度
-          self.showFullscreenBtn = true
-          clearInterval(self.frameTimer)
-          self.frameTimer = null
-          self.frameTimer = setInterval(function() {
-            if (self.isPaused) {
-              return
-            }
-            self.frameIndex = self.frameIndex + 1
-            if (self.frameIndex >= self.frameList.length) {
-              self.frameIndex = 0
-            }
-            self.currentFrame = self.frameList[self.frameIndex]
-            self.updateProgress()
-          }, 700)
-          return
-        }
-      }
-      self.currentFrame = self.frameList[self.frameIndex]
-      self.updateProgress()
-    }, 25)
+    }
+    this.currentFrame = this.frameList[this.frameIndex]
+    this.frameProgressTick = this.frameProgressTick + 1
+    if (this.frameProgressTick >= 2 || this.frameIndex === 0) {
+      this.frameProgressTick = 0
+      this.updateProgress()
+    }
   },
   togglePause() {
     this.isPaused = !this.isPaused
     if (this.isPaused) {
+      this.stopFrameTimer()
       this.pauseIcon = '/common/images/vid_pause_new.png'
       this.pauseLabel = '继续'
     } else {
       this.pauseIcon = '/common/images/vid_pause_new.png'
       this.pauseLabel = '暂停'
+      if (this.frameList.length > 0 && !this.frameTimer) {
+        this.startFrameTimer(this.playCount >= 1 ? 700 : 25)
+      }
     }
   },
-  updateProgress() {
+  updateProgress(force) {
     if (this.frameList.length === 0) {
       this.progressWidth = 0
       return
     }
     var pct = this.frameIndex / this.frameList.length
-    this.progressWidth = Math.round(pct * 312)
+    var newWidth = Math.round(pct * 312)
+    if (force || newWidth !== this.progressWidth) {
+      this.progressWidth = newWidth
+    }
   },
   loadPlayUrl() {
     var self = this
@@ -933,6 +1053,22 @@ export default {
       }
     })
   },
+  scheduleRetry(fn, delay) {
+    var self = this
+    var id = setTimeout(function() {
+      var idx = self.retryTimers.indexOf(id)
+      if (idx >= 0) self.retryTimers.splice(idx, 1)
+      fn()
+    }, delay)
+    this.retryTimers.push(id)
+  },
+  clearRetryTimers() {
+    var i = 0
+    for (i = 0; i < this.retryTimers.length; i++) {
+      clearTimeout(this.retryTimers[i])
+    }
+    this.retryTimers = []
+  },
   toggleLike() {
     this.likeRetry = 0
     this.syncLike(null)
@@ -982,7 +1118,7 @@ export default {
             } else {
               self.likeRetry = self.likeRetry + 1
               if (self.likeRetry <= 4) {
-                setTimeout(function() {
+                self.scheduleRetry(function() {
                   self.syncLike(done)
                 }, 1500)
               } else {
@@ -993,7 +1129,7 @@ export default {
           fail: function() {
             self.likeRetry = self.likeRetry + 1
             if (self.likeRetry <= 4) {
-              setTimeout(function() {
+              self.scheduleRetry(function() {
                 self.syncLike(done)
               }, 1500)
             } else {
@@ -1049,7 +1185,7 @@ export default {
           } else {
             self.coinRetry = self.coinRetry + 1
             if (self.coinRetry <= 4) {
-              setTimeout(function() {
+              self.scheduleRetry(function() {
                 self.syncCoin(done)
               }, 1500)
             } else {
@@ -1060,7 +1196,7 @@ export default {
         fail: function() {
           self.coinRetry = self.coinRetry + 1
           if (self.coinRetry <= 4) {
-            setTimeout(function() {
+            self.scheduleRetry(function() {
               self.syncCoin(done)
             }, 1500)
           } else {
@@ -1292,7 +1428,7 @@ export default {
             if (!mediaId) {
               self.favRetry = self.favRetry + 1
               if (self.favRetry <= 2) {
-                setTimeout(function() {
+                self.scheduleRetry(function() {
                   self.syncFavorite(done)
                 }, 2000)
               } else {
@@ -1305,7 +1441,7 @@ export default {
           fail: function() {
             self.favRetry = self.favRetry + 1
             if (self.favRetry <= 2) {
-              setTimeout(function() {
+              self.scheduleRetry(function() {
                 self.syncFavorite(done)
               }, 2000)
             } else {
@@ -1347,7 +1483,7 @@ export default {
       fail: function() {
         self.favRetry = self.favRetry + 1
         if (self.favRetry <= 2) {
-          setTimeout(function() {
+          self.scheduleRetry(function() {
             self.addFavorite(cookie, csrf, mediaId, done)
           }, 2000)
         } else {
@@ -1371,11 +1507,58 @@ export default {
   goPostComment() {
     router.push({ uri: '/postcomment', params: { bvid: this.bvid, title: this.title } })
   },
-  loadCommentsForCache() {
+  applyCommentCache(list) {
+    var i = 0
+    for (i = 0; i < list.length && i < 3; i++) {
+      var item = list[i]
+      var n = i + 1
+      this['c' + n + 'User'] = item.user || '用户'
+      this['c' + n + 'Text'] = item.text ? item.text.substring(0, 40) : ''
+    }
+  },
+  normalizeCommentItem(item) {
+    var member = item.member || {}
+    var content = item.content || {}
+    var uname = member.uname || '用户'
+    var avatar = member.avatar || ''
+    if (avatar.indexOf('//') === 0) {
+      avatar = 'https:' + avatar
+    }
+    if (avatar.indexOf('@') > 0) {
+      avatar = avatar.split('@')[0] + '@48w_48h_1e_1c.jpg'
+    }
+    var text = content.message || ''
+    if (text.length > 80) {
+      text = text.substring(0, 80) + '...'
+    }
+    return {
+      user: uname,
+      avatar: avatar || '/common/images/icon.png',
+      text: text,
+      like: this.formatActionNum(item.like || 0),
+      rcount: item.rcount || 0
+    }
+  },
+  loadCommentsForCache(force) {
     var self = this
     if (!this.aid) {
       return
     }
+    var cacheKey = 'comments_' + this.aid
+    if (!force && !this.cacheBypass) {
+      cache.get(cacheKey, function(cached) {
+        if (cached && cached.length > 0) {
+          self.applyCommentCache(cached)
+          return
+        }
+        self.fetchCommentsForCache(cacheKey)
+      })
+      return
+    }
+    this.fetchCommentsForCache(cacheKey)
+  },
+  fetchCommentsForCache(cacheKey) {
+    var self = this
     fetchBridge.fetch({
       url: 'https://api.bilibili.com/x/v2/reply?type=1&oid=' + this.aid + '&sort=1&ps=3&pn=1',
       responseType: 'json',
@@ -1391,14 +1574,13 @@ export default {
           list = data.replies
         }
         if (list && list.length > 0) {
+          var normalized = []
           var i = 0
           for (i = 0; i < list.length && i < 3; i++) {
-            var item = list[i]
-            var n = i + 1
-            var member = item.member || {}
-            self['c' + n + 'User'] = member.uname || '用户'
-            self['c' + n + 'Text'] = item.content && item.content.message ? item.content.message.substring(0, 40) : ''
+            normalized.push(self.normalizeCommentItem(list[i]))
           }
+          cache.set(cacheKey, normalized, 5 * 60 * 1000)
+          self.applyCommentCache(normalized)
         }
       },
       fail: function() {}
@@ -1604,19 +1786,19 @@ export default {
   },
   cleanupPlayback() {
     // 停止帧播放定时器
-    if (this.frameTimer) {
-      clearInterval(this.frameTimer)
-      this.frameTimer = null
-    }
+    this.stopFrameTimer()
     // 停止服务器轮询定时器
     if (this.serverPollTimer) {
       clearInterval(this.serverPollTimer)
       this.serverPollTimer = null
     }
+    this.serverPollActive = false
+    this.clearRetryTimers()
     // 清空所有帧数据
     this.frameList = []
     this.frameIndex = 0
     this.playCount = 0
+    this.frameProgressTick = 0
     this.isPaused = false
     this.showPauseBtn = false
     this.showProgressBar = false

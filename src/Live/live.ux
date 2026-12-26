@@ -58,7 +58,8 @@ export default {
     areaName: '',
     loadRetry: 0,
     upFace: '/common/images/icon.png',
-    upUid: ''
+    upUid: '',
+    retryTimer: null
   },
   onInit() {
     if (this.title === '') {
@@ -67,6 +68,18 @@ export default {
     this.loadLiveInfo()
   },
   onShow() {
+  },
+  onHide() {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+  },
+  onDestroy() {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
   },
   loadLiveInfo() {
     var self = this
@@ -135,7 +148,11 @@ export default {
     if (this.loadRetry <= 2) {
       this.note = '重试获取中(' + this.loadRetry + ')...'
       var self = this
-      setTimeout(function() {
+      if (this.retryTimer) {
+        clearTimeout(this.retryTimer)
+      }
+      this.retryTimer = setTimeout(function() {
+        self.retryTimer = null
         self.loadLiveInfo()
       }, 3000)
     } else {

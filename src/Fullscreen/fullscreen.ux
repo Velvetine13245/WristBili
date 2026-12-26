@@ -2,6 +2,9 @@
   <div class="page">
     <div class="player-area">
       <image class="player-img" src="{{currentFrame}}" />
+      <image class="frame-preload" src="{{preloadFrame1}}" />
+      <image class="frame-preload" src="{{preloadFrame2}}" />
+      <image class="frame-preload" src="{{preloadFrame3}}" />
       <div class="danmaku-layer" if="{{showDanmaku}}">
         <text class="dm-item" for="{{item in activeDanmaku}}" style="left: {{item.left}}px; top: {{item.top}}px;">{{item.text}}</text>
       </div>
@@ -63,6 +66,7 @@ import router from '@system.router'
 import storage from '@system.storage'
 import brightness from '@system.brightness'
 import fetchBridge from '../common/scripts/fetchbridge'
+import cache from '../common/scripts/cachestore'
 
 export default {
   private: {
@@ -74,6 +78,10 @@ export default {
     frameList: [],
     frameIndex: 0,
     frameTimer: null,
+    preloadFrame1: '',
+    preloadFrame2: '',
+    preloadFrame3: '',
+    frameProgressTick: 0,
     playCount: 0,
     isPaused: false,
     pauseIcon: '/common/images/vid_pause_new.png',
@@ -111,6 +119,7 @@ export default {
     danmakuTimer: null,
     danmakuIdCounter: 0,
     dmLanes: [20, 40, 60, 80, 100, 120, 140],
+    maxDanmaku: 10,
     dmReleaseCounter: 0,
     dmLoading: false,
     transcodeQuality: 'standard',
@@ -119,6 +128,11 @@ export default {
     serverAddr: '',
     serverSessionId: '',
     serverPollTimer: null,
+    serverPollAddr: '',
+    serverPollSession: '',
+    serverPollActive: false,
+    retryTimers: [],
+    cacheBypass: false,
     immersiveMode: false
   },
   onInit() {
@@ -145,6 +159,33 @@ export default {
   },
   onShow() {
     this.applyKeepScreenOn()
+    if (this.pageReady) {
+      this.resumeTimersAfterShow()
+    }
+  },
+  onHide() {
+    this.pauseTimersForHide()
+  },
+  pauseTimersForHide() {
+    this.stopFrameTimer()
+    this.stopDanmakuScroll()
+    this.clearRetryTimers()
+    if (this.serverPollTimer) {
+      this.serverPollActive = true
+      clearInterval(this.serverPollTimer)
+      this.serverPollTimer = null
+    }
+  },
+  resumeTimersAfterShow() {
+    if (this.frameList.length > 0 && !this.frameTimer && !this.isPaused) {
+      this.startFrameTimer()
+    }
+    if (this.danmakuOn && this.danmakuList.length > 0 && !this.danmakuTimer) {
+      this.startDanmakuScroll(true)
+    }
+    if (this.serverPollActive && !this.serverPollTimer && this.serverPollAddr && this.serverPollSession) {
+      this.pollServerStatus(this.serverPollAddr, this.serverPollSession)
+    }
   },
   applyKeepScreenOn() {
     storage.get({
@@ -259,6 +300,37 @@ export default {
   },
   loadCidThenShot() {
     var self = this
+    var cacheKey = 'view_' + this.bvid
+    if (!this.cacheBypass) {
+      cache.get(cacheKey, function(cached) {
+        if (cached && cached.cid) {
+          self.applyViewData(cached)
+          return
+        }
+        self.fetchViewThenShot(cacheKey)
+      })
+      return
+    }
+    this.fetchViewThenShot(cacheKey)
+  },
+  applyViewData(data) {
+    if (!data) return
+    this.cid = data.cid ? '' + data.cid : ''
+    this.aid = data.aid ? '' + data.aid : ''
+    this.videoDuration = data.duration || 0
+    if (data.pic) {
+      this.pic = data.pic
+      this.currentFrame = this.cleanImageUrl(this.pic)
+    }
+    if (!this.title && data.title) {
+      this.title = data.title
+    }
+    if (this.cid) {
+      this.loadVideoShot()
+    }
+  },
+  fetchViewThenShot(cacheKey) {
+    var self = this
     fetchBridge.fetch({
       url: 'https://api.bilibili.com/x/web-interface/view?bvid=' + this.bvid,
       responseType: 'json',
@@ -266,19 +338,19 @@ export default {
         var data = res.data
         if (typeof data === 'string') data = JSON.parse(data)
         if (data && data.data) {
-          self.cid = data.data.cid ? '' + data.data.cid : ''
-          self.aid = data.data.aid ? '' + data.data.aid : ''
-          self.videoDuration = data.data.duration || 0
-          if (data.data.pic) {
-            self.pic = data.data.pic
-            self.currentFrame = self.cleanImageUrl(self.pic)
+          var d = data.data
+          var compact = {
+            aid: d.aid ? '' + d.aid : '',
+            cid: d.cid ? '' + d.cid : '',
+            title: d.title || '',
+            pic: d.pic || '',
+            desc: d.desc || '',
+            duration: d.duration || 0,
+            owner: d.owner ? { name: d.owner.name || '', mid: d.owner.mid ? '' + d.owner.mid : '', face: d.owner.face || '' } : null,
+            stat: d.stat ? { view: d.stat.view || 0, like: d.stat.like || 0, coin: d.stat.coin || 0, favorite: d.stat.favorite || 0 } : null
           }
-          if (!self.title && data.data.title) {
-            self.title = data.data.title
-          }
-          if (self.cid) {
-            self.loadVideoShot()
-          }
+          cache.set(cacheKey, compact, 10 * 60 * 1000)
+          self.applyViewData(compact)
         }
       },
       fail: function() {}
@@ -342,12 +414,16 @@ export default {
     if (self.serverPollTimer) {
       clearInterval(self.serverPollTimer)
     }
+    self.serverPollAddr = addr
+    self.serverPollSession = sessionId
+    self.serverPollActive = true
     var pollCount = 0
     self.serverPollTimer = setInterval(function() {
       pollCount = pollCount + 1
       if (pollCount > 60) {
         clearInterval(self.serverPollTimer)
         self.serverPollTimer = null
+        self.serverPollActive = false
         return
       }
       fetchBridge.fetch({
@@ -362,10 +438,12 @@ export default {
           if (data && data.status === 'ready' && data.frames && data.frames.length > 0) {
             clearInterval(self.serverPollTimer)
             self.serverPollTimer = null
+            self.serverPollActive = false
             self.buildServerFrameList(addr, data.frames)
           } else if (data && data.status === 'error') {
             clearInterval(self.serverPollTimer)
             self.serverPollTimer = null
+            self.serverPollActive = false
           }
         },
         fail: function() {}
@@ -388,6 +466,33 @@ export default {
   loadVideoShot() {
     var self = this
     if (!this.cid) return
+    var cacheKey = 'shot_' + this.cid
+    if (!this.cacheBypass) {
+      cache.get(cacheKey, function(cached) {
+        if (cached && cached.urls && cached.urls.length > 0) {
+          self.applyShotData(cached)
+          return
+        }
+        self.fetchVideoShot(cacheKey)
+      })
+      return
+    }
+    this.fetchVideoShot(cacheKey)
+  },
+  applyShotData(d) {
+    if (!d) return
+    this.imgXLen = d.imgXLen || 10
+    this.imgYLen = d.imgYLen || 10
+    this.imgXSize = d.imgXSize || 160
+    this.imgYSize = d.imgYSize || 90
+    this.spriteUrls = d.urls || []
+    this.indexList = d.indexList || []
+    if (this.spriteUrls.length > 0) {
+      this.buildFrames()
+    }
+  },
+  fetchVideoShot(cacheKey) {
+    var self = this
     fetchBridge.fetch({
       url: 'https://api.bilibili.com/x/player/videoshot?bvid=' + this.bvid + '&cid=' + this.cid + '&index=1',
       responseType: 'json',
@@ -397,10 +502,6 @@ export default {
         if (typeof data === 'string') data = JSON.parse(data)
         if (data && data.code === 0 && data.data) {
           var d = data.data
-          self.imgXLen = d.img_x_len || 10
-          self.imgYLen = d.img_y_len || 10
-          self.imgXSize = d.img_x_size || 160
-          self.imgYSize = d.img_y_size || 90
           var urls = []
           if (d.image && d.image.length > 0) {
             var i = 0
@@ -412,9 +513,16 @@ export default {
           }
           var indexArr = d.index || []
           if (urls.length > 0) {
-            self.spriteUrls = urls
-            self.indexList = indexArr
-            self.buildFrames()
+            var shot = {
+              imgXLen: d.img_x_len || 10,
+              imgYLen: d.img_y_len || 10,
+              imgXSize: d.img_x_size || 160,
+              imgYSize: d.img_y_size || 90,
+              urls: urls,
+              indexList: indexArr
+            }
+            cache.set(cacheKey, shot, 30 * 60 * 1000)
+            self.applyShotData(shot)
             return
           }
         }
@@ -497,9 +605,33 @@ export default {
       this.activeDanmaku = []
     }
   },
-  loadDanmakuV2() {
+  loadDanmakuV2(force) {
     var self = this
+    if (!this.cid || this.dmLoading) return
+    var cacheKey = 'danmaku_' + this.cid + '_1'
     this.dmLoading = true
+    if (!force && !this.cacheBypass) {
+      cache.get(cacheKey, function(cached) {
+        if (cached && cached.length > 0) {
+          self.dmLoading = false
+          self.applyDanmakuList(cached)
+          return
+        }
+        self.fetchDanmakuV2(cacheKey)
+      })
+      return
+    }
+    this.fetchDanmakuV2(cacheKey)
+  },
+  applyDanmakuList(list) {
+    this.danmakuList = list
+    this.danmakuIndex = 0
+    if (this.danmakuOn) {
+      this.startDanmakuScroll()
+    }
+  },
+  fetchDanmakuV2(cacheKey) {
+    var self = this
     fetchBridge.fetch({
       url: 'https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=' + this.cid + '&segment_index=1',
       responseType: 'bytes',
@@ -512,25 +644,25 @@ export default {
         self.dmLoading = false
         var bytes = res.data
         if (bytes && bytes.length > 0) {
-          var list = self.parseProtobufDanmaku(bytes, 150)
+          var list = self.parseProtobufDanmaku(bytes, 70)
           if (list.length > 0) {
-            self.danmakuList = list
-            self.danmakuIndex = 0
-            self.startDanmakuScroll()
+            cache.set(cacheKey, list, 30 * 60 * 1000)
+            self.applyDanmakuList(list)
             return
           }
         }
-        self.loadDanmakuXML()
+        self.loadDanmakuXML(cacheKey)
       },
       fail: function() {
         self.dmLoading = false
-        self.loadDanmakuXML()
+        self.loadDanmakuXML(cacheKey)
       }
     })
   },
-  loadDanmakuXML() {
+  loadDanmakuXML(cacheKey) {
     var self = this
     this.dmLoading = true
+    var key = cacheKey || ('danmaku_' + this.cid + '_1')
     fetchBridge.fetch({
       url: 'https://comment.bilibili.com/' + this.cid + '.xml',
       responseType: 'text',
@@ -543,7 +675,7 @@ export default {
         var regex = /<d p="([^"]+)">([^<]*)<\/d>/g
         var match
         var count = 0
-        while ((match = regex.exec(xml)) !== null && count < 150) {
+        while ((match = regex.exec(xml)) !== null && count < 70) {
           var parts = match[1].split(',')
           var time = parseFloat(parts[0]) || 0
           var text = match[2]
@@ -553,9 +685,10 @@ export default {
           }
         }
         list.sort(function(a, b) { return a.time - b.time })
-        self.danmakuList = list
-        self.danmakuIndex = 0
-        self.startDanmakuScroll()
+        if (list.length > 0) {
+          cache.set(key, list, 30 * 60 * 1000)
+        }
+        self.applyDanmakuList(list)
       },
       fail: function() {
         self.dmLoading = false
@@ -673,28 +806,33 @@ export default {
     list.sort(function(a, b) { return a.time - b.time })
     return list
   },
-  startDanmakuScroll() {
+  startDanmakuScroll(preservePosition) {
     if (this.danmakuTimer) {
       clearInterval(this.danmakuTimer)
       this.danmakuTimer = null
     }
-    this.activeDanmaku = []
-    this.danmakuIndex = 0
-    this.danmakuIdCounter = 0
-    this.dmReleaseCounter = 0
-    var initCount = Math.min(this.dmLanes.length, this.danmakuList.length)
-    var i
-    for (i = 0; i < initCount; i++) {
-      this.releaseOneDanmaku(336 + i * 60, i)
+    if (!preservePosition || !this.activeDanmaku || this.activeDanmaku.length === 0) {
+      var initItems = []
+      this.danmakuIndex = 0
+      this.danmakuIdCounter = 0
+      this.dmReleaseCounter = 0
+      var initCount = Math.min(this.dmLanes.length, this.danmakuList.length, this.maxDanmaku)
+      var i
+      for (i = 0; i < initCount; i++) {
+        var released = this.releaseOneDanmaku(336 + i * 60, i, initItems)
+        if (!released) break
+      }
+      this.activeDanmaku = initItems
     }
-    this.activeDanmaku = this.activeDanmaku.concat([])
     var self = this
     this.danmakuTimer = setInterval(function() {
       self.tickDanmaku()
-    }, 50)
+    }, 65)
   },
-  releaseOneDanmaku(initLeft, forceLane) {
+  releaseOneDanmaku(initLeft, forceLane, targetList) {
     if (this.danmakuList.length === 0) return false
+    var list = targetList || this.activeDanmaku
+    if (list.length >= this.maxDanmaku) return false
     if (this.danmakuIndex >= this.danmakuList.length) {
       this.danmakuIndex = 0
     }
@@ -709,9 +847,9 @@ export default {
       var minRightEdge = 999
       for (var l = 0; l < this.dmLanes.length; l++) {
         var laneRightmost = -999
-        for (var j = 0; j < this.activeDanmaku.length; j++) {
-          if (this.activeDanmaku[j].top === this.dmLanes[l]) {
-            var rightEdge = this.activeDanmaku[j].left + this.activeDanmaku[j].width
+        for (var j = 0; j < list.length; j++) {
+          if (list[j].top === this.dmLanes[l]) {
+            var rightEdge = list[j].left + list[j].width
             if (rightEdge > laneRightmost) {
               laneRightmost = rightEdge
             }
@@ -729,7 +867,7 @@ export default {
     }
     this.danmakuIndex++
     this.danmakuIdCounter++
-    this.activeDanmaku.push({
+    list.push({
       id: this.danmakuIdCounter,
       text: dm.text,
       top: this.dmLanes[lane],
@@ -747,83 +885,115 @@ export default {
   },
   tickDanmaku() {
     if (!this.danmakuOn || this.danmakuList.length === 0) return
-    var newItems = []
+    var items = this.activeDanmaku
+    var write = 0
+    var changed = false
     var i
-    for (i = 0; i < this.activeDanmaku.length; i++) {
-      var item = this.activeDanmaku[i]
+    for (i = 0; i < items.length; i++) {
+      var item = items[i]
       item.left = item.left - item.speed
       if (item.left > -300) {
-        newItems.push(item)
+        if (write !== i) {
+          items[write] = item
+        }
+        write++
+      } else {
+        changed = true
       }
     }
+    if (write < items.length) {
+      items.length = write
+      changed = true
+    }
     this.dmReleaseCounter++
-    if (this.dmReleaseCounter >= 10) {
+    if (this.dmReleaseCounter >= 8) {
       this.dmReleaseCounter = 0
-      if (newItems.length < 20) {
-        this.activeDanmaku = newItems
+      if (items.length < this.maxDanmaku) {
+        var beforeLen = items.length
         var released = this.releaseOneDanmaku(336)
-        newItems = this.activeDanmaku
-        if (!released) {
-          this.dmReleaseCounter = 6
+        if (released && items.length !== beforeLen) {
+          changed = true
+        } else if (!released) {
+          this.dmReleaseCounter = 5
         }
       }
     }
     if (this.danmakuIndex >= this.danmakuList.length) {
       this.danmakuIndex = 0
     }
-    this.activeDanmaku = newItems
+    if (changed) {
+      // 仅在增删成员时通知框架；item 对象本身始终复用，位置更新走原地修改
+      this.activeDanmaku = items.slice(0)
+    }
   },
-  restartPlayback() {
+  stopFrameTimer() {
     if (this.frameTimer) {
       clearInterval(this.frameTimer)
       this.frameTimer = null
     }
+  },
+  startFrameTimer() {
+    this.stopFrameTimer()
+    if (this.frameList.length === 0) return
     var self = this
     var interval = this.getSpeedInterval(700)
     this.frameTimer = setInterval(function() {
-      if (self.isPaused) return
-      self.frameIndex = self.frameIndex + 1
-      if (self.frameIndex >= self.frameList.length) {
-        self.frameIndex = 0
-      }
-      self.currentFrame = self.frameList[self.frameIndex]
-      self.updateProgress()
+      self.advanceFrame()
     }, interval)
   },
-  startPlayback() {
-    var self = this
-    if (this.frameList.length === 0) return
-    if (this.frameTimer) {
-      clearInterval(this.frameTimer)
-      this.frameTimer = null
+  advanceFrame() {
+    if (this.isPaused || this.frameList.length === 0) return
+    this.frameIndex = this.frameIndex + 1
+    if (this.frameIndex >= this.frameList.length) {
+      this.frameIndex = 0
     }
+    this.currentFrame = this.frameList[this.frameIndex]
+    this.frameProgressTick = this.frameProgressTick + 1
+    if (this.frameProgressTick >= 2 || this.frameIndex === 0) {
+      this.frameProgressTick = 0
+      this.updateProgress()
+    }
+    this.updatePreloadFrames()
+  },
+  updatePreloadFrames() {
+    var len = this.frameList.length
+    if (len <= 1) return
+    var u1 = this.frameList[(this.frameIndex + 1) % len]
+    var u2 = this.frameList[(this.frameIndex + 2) % len]
+    var u3 = this.frameList[(this.frameIndex + 3) % len]
+    if (u1 !== this.preloadFrame1) this.preloadFrame1 = u1
+    if (u2 !== this.preloadFrame2) this.preloadFrame2 = u2
+    if (u3 !== this.preloadFrame3) this.preloadFrame3 = u3
+  },
+  restartPlayback() {
+    this.startFrameTimer()
+  },
+  startPlayback() {
+    if (this.frameList.length === 0) return
+    this.stopFrameTimer()
     this.frameIndex = 0
     this.playCount = 0
     this.isPaused = false
+    this.frameProgressTick = 0
     this.pauseIcon = '/common/images/vid_pause_new.png'
     this.pauseLabel = '暂停'
     this.currentFrame = this.frameList[0]
     this.updateProgress()
+    this.updatePreloadFrames()
     if (this.danmakuOn && this.cid && this.danmakuList.length === 0) {
       this.loadDanmakuV2()
     } else if (this.danmakuOn && this.danmakuList.length > 0) {
       this.startDanmakuScroll()
     }
-    var interval = this.getSpeedInterval(700)
-    this.frameTimer = setInterval(function() {
-      if (self.isPaused) return
-      self.frameIndex = self.frameIndex + 1
-      if (self.frameIndex >= self.frameList.length) {
-        self.frameIndex = 0
-      }
-      self.currentFrame = self.frameList[self.frameIndex]
-      self.updateProgress()
-    }, interval)
+    this.startFrameTimer()
   },
   updateProgress() {
     if (this.frameList.length === 0) return
     var pct = (this.frameIndex + 1) / this.frameList.length
-    this.progressWidth = Math.floor(pct * 300)
+    var newWidth = Math.floor(pct * 300)
+    if (newWidth !== this.progressWidth) {
+      this.progressWidth = newWidth
+    }
   },
   getCookieValue(cookie, key) {
     var parts = cookie.split(';')
@@ -878,6 +1048,22 @@ export default {
       }
     })
   },
+  scheduleRetry(fn, delay) {
+    var self = this
+    var id = setTimeout(function() {
+      var idx = self.retryTimers.indexOf(id)
+      if (idx >= 0) self.retryTimers.splice(idx, 1)
+      fn()
+    }, delay)
+    this.retryTimers.push(id)
+  },
+  clearRetryTimers() {
+    var i = 0
+    for (i = 0; i < this.retryTimers.length; i++) {
+      clearTimeout(this.retryTimers[i])
+    }
+    this.retryTimers = []
+  },
   toggleLike() {
     this.likeRetry = 0
     this.syncLike(null)
@@ -922,7 +1108,7 @@ export default {
             } else {
               self.likeRetry = self.likeRetry + 1
               if (self.likeRetry <= 4) {
-                setTimeout(function() {
+                self.scheduleRetry(function() {
                   self.syncLike(done)
                 }, 1500)
               } else {
@@ -933,7 +1119,7 @@ export default {
           fail: function() {
             self.likeRetry = self.likeRetry + 1
             if (self.likeRetry <= 4) {
-              setTimeout(function() {
+              self.scheduleRetry(function() {
                 self.syncLike(done)
               }, 1500)
             } else {
@@ -988,7 +1174,7 @@ export default {
           } else {
             self.coinRetry = self.coinRetry + 1
             if (self.coinRetry <= 4) {
-              setTimeout(function() {
+              self.scheduleRetry(function() {
                 self.syncCoin(done)
               }, 1500)
             } else {
@@ -999,7 +1185,7 @@ export default {
         fail: function() {
           self.coinRetry = self.coinRetry + 1
           if (self.coinRetry <= 4) {
-            setTimeout(function() {
+            self.scheduleRetry(function() {
               self.syncCoin(done)
             }, 1500)
           } else {
@@ -1047,7 +1233,7 @@ export default {
             if (!mediaId) {
               self.favRetry = self.favRetry + 1
               if (self.favRetry <= 2) {
-                setTimeout(function() {
+                self.scheduleRetry(function() {
                   self.syncFavorite(done)
                 }, 2000)
               } else {
@@ -1060,7 +1246,7 @@ export default {
           fail: function() {
             self.favRetry = self.favRetry + 1
             if (self.favRetry <= 2) {
-              setTimeout(function() {
+              self.scheduleRetry(function() {
                 self.syncFavorite(done)
               }, 2000)
             } else {
@@ -1102,7 +1288,7 @@ export default {
       fail: function() {
         self.favRetry = self.favRetry + 1
         if (self.favRetry <= 2) {
-          setTimeout(function() {
+          self.scheduleRetry(function() {
             self.addFavorite(cookie, csrf, mediaId, done)
           }, 2000)
         } else {
@@ -1114,11 +1300,15 @@ export default {
   togglePause() {
     this.isPaused = !this.isPaused
     if (this.isPaused) {
+      this.stopFrameTimer()
       this.pauseIcon = '/common/images/vid_pause_new.png'
       this.pauseLabel = '继续'
     } else {
       this.pauseIcon = '/common/images/vid_pause_new.png'
       this.pauseLabel = '暂停'
+      if (this.frameList.length > 0 && !this.frameTimer) {
+        this.startFrameTimer()
+      }
     }
   },
   toggleImmersive() {
@@ -1134,18 +1324,21 @@ export default {
     return true
   },
   fullCleanup() {
-    if (this.frameTimer) {
-      clearInterval(this.frameTimer)
-      this.frameTimer = null
-    }
+    this.stopFrameTimer()
     this.stopDanmakuScroll()
     if (this.serverPollTimer) {
       clearInterval(this.serverPollTimer)
       this.serverPollTimer = null
     }
+    this.serverPollActive = false
+    this.clearRetryTimers()
     this.frameList = []
     this.frameIndex = 0
     this.playCount = 0
+    this.frameProgressTick = 0
+    this.preloadFrame1 = ''
+    this.preloadFrame2 = ''
+    this.preloadFrame3 = ''
     this.spriteUrls = []
     this.indexList = []
     this.imgXLen = 10
@@ -1188,6 +1381,14 @@ export default {
 .player-img {
   width: 336px;
   height: 189px;
+}
+.frame-preload {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
 }
 .danmaku-layer {
   position: absolute;

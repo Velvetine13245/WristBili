@@ -39,12 +39,24 @@ export default {
     frameText: '-',
     sourceText: '等待手机工具导入',
     status: '准备播放手机帧',
-    timer: null
+    timer: null,
+    wasPlaying: false
   },
   onInit() {
     this.loadFrames()
   },
   onShow() {
+    if (this.wasPlaying && !this.timer) {
+      this.wasPlaying = false
+      this.startPlay()
+    }
+  },
+  onHide() {
+    this.wasPlaying = !!this.timer
+    if (this.timer) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
   },
   loadFrames() {
     var self = this
@@ -176,6 +188,7 @@ export default {
     router.back()
   },
   onDestroy() {
+    this.wasPlaying = false
     this.stopPlay()
     this.frames = []
     this.currentFrame = '/common/images/icon.png'

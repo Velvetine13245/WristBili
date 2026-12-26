@@ -43,6 +43,7 @@
 <script>
 import router from '@system.router'
 import storage from '@system.storage'
+import cacheStore from '../common/scripts/cachestore'
 
 export default {
   private: {
@@ -52,9 +53,22 @@ export default {
     avatarSizeText: '0.00 KB',
     loginSizeText: '0.00 KB',
     resultText: '',
-    resultType: ''
+    resultType: '',
+    calcTimer: null
   },
   onShow() {
+  },
+  onHide() {
+    if (this.calcTimer) {
+      clearTimeout(this.calcTimer)
+      this.calcTimer = null
+    }
+  },
+  onDestroy() {
+    if (this.calcTimer) {
+      clearTimeout(this.calcTimer)
+      this.calcTimer = null
+    }
   },
   onInit() {
     this.calculateCacheSize()
@@ -133,6 +147,7 @@ export default {
     var cleared = 0
     var failed = 0
     var pending = 4
+    cacheStore.clearAll()
     function checkResult() {
       pending--
       if (pending <= 0) {
@@ -143,7 +158,11 @@ export default {
           self.resultText = '清理失败'
           self.resultType = 'fail'
         }
-        setTimeout(function() {
+        if (self.calcTimer) {
+          clearTimeout(self.calcTimer)
+        }
+        self.calcTimer = setTimeout(function() {
+          self.calcTimer = null
           self.calculateCacheSize()
         }, 300)
       }

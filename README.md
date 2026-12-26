@@ -1,5 +1,11 @@
 # WristBili - 手环轻量 B 站快应用
 
+> **本仓库是 [Velvetine13245/WristBili](https://github.com/Velvetine13245/WristBili) 的 fork（二次修改版）。**
+> 原项目作者：**Velvetine13245**，原仓库：<https://github.com/Velvetine13245/WristBili>。
+> 原项目与本案均以 **GNU AGPL-3.0** 协议发布，`LICENSE` 原样保留，原作者署名保留。
+> 本次修改（2026-12-26，性能与体积优化：图片压缩、弹幕/帧播放节流、网络与缓存层、timer 清理）
+> 的逐项说明见 [CHANGES.md](CHANGES.md)。修改者：YizhimiaoYa-QAQ。
+
 在智能手环上观看 B 站视频的快应用，支持视频帧播放、弹幕、点赞投币收藏、评论等功能。
 
 ## 版本

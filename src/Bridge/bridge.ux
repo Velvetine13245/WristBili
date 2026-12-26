@@ -51,9 +51,23 @@ export default {
     bridgeEnabled: false,
     showCaps: false,
     capsText: '',
-    status: ''
+    status: '',
+    refreshTimer: null
   },
   onShow() {
+  },
+  onHide() {
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer)
+      this.refreshTimer = null
+    }
+  },
+  onDestroy() {
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer)
+      this.refreshTimer = null
+    }
+    fetchBridge.onStatusChange(null)
   },
   onInit() {
     var self = this
@@ -95,7 +109,11 @@ export default {
   toggleBridge() {
     fetchBridge.toggle()
     var self = this
-    setTimeout(function() {
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer)
+    }
+    this.refreshTimer = setTimeout(function() {
+      self.refreshTimer = null
       self.refreshStatus()
     }, 100)
     if (fetchBridge.getStatus() === 'disabled') {
