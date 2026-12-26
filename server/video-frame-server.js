@@ -13,7 +13,7 @@
  *   5. 在手环设置中填入服务器公网 IP:3000
  * 
  * 接口：
- *   GET  /api/frames?bvid=XXX&cid=XXX&cookie=XXX  → 启动解码并返回帧列表
+ *   GET  /api/frames?bvid=XXX&cid=XXX&cookie=XXX  → 启动解码并返回会话/帧列表
  *   GET  /api/frame/:sessionId/:index              → 获取单帧图片
  *   GET  /api/status/:sessionId                    → 查询解码状态
  *   GET  /api/health                               → 健康检查
@@ -51,7 +51,8 @@ function httpGet(url, headers, timeout) {
       headers: headers || {},
       timeout: timeout || 15000
     }
-    const req = https.get(url, options, (res) => {
+    const client = url.startsWith('http://') ? http : https
+    const req = client.get(url, options, (res) => {
       let data = ''
       res.on('data', (chunk) => { data += chunk })
       res.on('end', () => {
@@ -105,9 +106,16 @@ async function getPlayUrl(bvid, cid, cookie) {
   if (data.code !== 0) {
     throw new Error('获取播放地址失败: ' + data.message)
   }
-  // 优先 dash 格式（最低画质，减少带宽和解码压力）
+  // 优先 dash 格式（选最低码率，减少带宽和解码压力）
   if (data.data && data.data.dash && data.data.dash.video && data.data.dash.video.length > 0) {
-    const videoStream = data.data.dash.video[data.data.dash.video.length - 1]
+    let videoStream = data.data.dash.video[0]
+    for (const stream of data.data.dash.video) {
+      const bw = stream.bandwidth || 0
+      const bestBw = videoStream.bandwidth || 0
+      if (bw > 0 && (bestBw === 0 || bw < bestBw)) {
+        videoStream = stream
+      }
+    }
     return { url: videoStream.baseUrl, type: 'dash' }
   }
   // 回退 durl 格式
@@ -122,6 +130,11 @@ async function getPlayUrl(bvid, cid, cookie) {
  */
 function decodeVideoToFrames(videoUrl, sessionId, cookie) {
   return new Promise((resolve, reject) => {
+    const session = sessions.get(sessionId)
+    if (!session) {
+      reject(new Error('会话不存在'))
+      return
+    }
     const sessionDir = path.join(OUTPUT_DIR, sessionId)
     if (!fs.existsSync(sessionDir)) {
       fs.mkdirSync(sessionDir, { recursive: true })
@@ -145,12 +158,6 @@ function decodeVideoToFrames(videoUrl, sessionId, cookie) {
       stdio: ['ignore', 'pipe', 'pipe']
     })
 
-    const session = sessions.get(sessionId)
-    if (!session) {
-      reject(new Error('会话不存在'))
-      return
-    }
-
     let stderrData = ''
     ffmpeg.stderr.on('data', (chunk) => {
       stderrData += chunk.toString()
@@ -165,19 +172,19 @@ function decodeVideoToFrames(videoUrl, sessionId, cookie) {
     })
 
     ffmpeg.on('close', (code) => {
-      if (code === 0 || code === 255) {
-        // 统计生成的帧文件
-        const files = fs.readdirSync(sessionDir)
-          .filter(f => f.match(/^frame_\d+\.jpg$/))
-          .sort()
+      // 统计生成的帧文件
+      const files = fs.existsSync(sessionDir)
+        ? fs.readdirSync(sessionDir).filter(f => f.match(/^frame_\d+\.jpg$/)).sort()
+        : []
+      if (files.length > 0 && (code === 0 || code === 255)) {
         session.totalFrames = files.length
         session.status = 'ready'
         session.frames = files.map(f => `/api/frame/${sessionId}/${f.replace('frame_', '').replace('.jpg', '')}`)
         resolve(files.length)
       } else {
         session.status = 'error'
-        session.error = 'ffmpeg 退出码: ' + code + ', stderr: ' + stderrData.substring(stderrData.length - 500)
-        reject(new Error('ffmpeg 解码失败，退出码: ' + code))
+        session.error = 'ffmpeg 退出码: ' + code + '，生成帧数: ' + files.length + ', stderr: ' + stderrData.substring(stderrData.length - 500)
+        reject(new Error('ffmpeg 解码失败，退出码: ' + code + '，生成帧数: ' + files.length))
       }
     })
 
@@ -259,10 +266,10 @@ const server = http.createServer(async (req, res) => {
         return
       }
 
-      // 检查是否已有同 cid 的会话
+      // 检查是否已有同 cid 的会话（解码中或已完成都复用，避免重复起 ffmpeg）
       let existingSession = null
       for (const [id, sess] of sessions) {
-        if (sess.cid === actualCid && sess.status === 'ready') {
+        if (sess.cid === actualCid && (sess.status === 'ready' || sess.status === 'decoding')) {
           existingSession = id
           break
         }
@@ -273,7 +280,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({
           sessionId: existingSession,
-          status: 'ready',
+          status: sess.status,
           totalFrames: sess.totalFrames,
           frames: sess.frames
         }))
@@ -351,6 +358,11 @@ const server = http.createServer(async (req, res) => {
   const frameMatch = pathname.match(/^\/api\/frame\/([^/]+)\/(\d+)$/)
   if (frameMatch) {
     const sessionId = frameMatch[1]
+    if (!sessions.has(sessionId) || !/^[a-zA-Z0-9_-]+$/.test(sessionId)) {
+      res.writeHead(404, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: '会话不存在' }))
+      return
+    }
     const frameNum = parseInt(frameMatch[2])
     const paddedNum = String(frameNum).padStart(4, '0')
     const framePath = path.join(OUTPUT_DIR, sessionId, `frame_${paddedNum}.jpg`)

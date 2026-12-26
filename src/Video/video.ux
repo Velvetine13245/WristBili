@@ -51,7 +51,7 @@
       <div class="progress-fill" style="width: {{progressWidth}}px;"></div>
     </div>
 
-    <text class="frame-count-text" if="{{showFrameInfo}}">{{frameInfoText}}</text>
+    <text class="frame-count-text" if="{{showFrameInfo}}" onclick="retryCurrentMode">{{frameInfoText}}</text>
 
     <div class="bottom-btns">
       <div class="comment-btn" onclick="goComments">
@@ -76,6 +76,7 @@ import storage from '@system.storage'
 import brightness from '@system.brightness'
 import fetchBridge from '../common/scripts/fetchbridge'
 import cache from '../common/scripts/cachestore'
+import serverutil from '../common/scripts/serverutil'
 
 export default {
   private: {
@@ -155,13 +156,26 @@ export default {
     cacheBypass: false,
     serverPollAddr: '',
     serverPollSession: '',
-    serverPollActive: false
+    serverPollActive: false,
+    canRetry: false
   },
   onInit() {
     if (this.title === '') {
       this.title = '手环上看 B 站是什么体验？'
     }
-    this.currentFrame = this.cleanImageUrl(this.pic) || '/common/images/icon.png'
+    var cachedView = cache.peek('view_' + this.bvid)
+    if (cachedView) {
+      if (cachedView.pic) {
+        this.pic = cachedView.pic
+      }
+      if (cachedView.title && this.title === '手环上看 B 站是什么体验？') {
+        this.title = cachedView.title
+      }
+    }
+    this.currentFrame = this.buildStandardCoverUrl(this.pic) || '/common/images/icon.png'
+    this.showFrameInfo = true
+    this.frameInfoText = '加载中...'
+    this.canRetry = false
     this.checkLogin()
     if (this.offline === 'true' && this.bvid) {
       this.loadOfflineData()
@@ -178,7 +192,10 @@ export default {
     // 从全屏页返回时，帧数据和雪碧图已被清空，需要重新加载
     if (this.bvid && this.frameList.length === 0 && !this.framesReady) {
       this.pageReady = true
-      this.currentFrame = this.cleanImageUrl(this.pic) || '/common/images/icon.png'
+      this.currentFrame = this.buildStandardCoverUrl(this.pic) || '/common/images/icon.png'
+      this.showFrameInfo = true
+      this.frameInfoText = '加载中...'
+      this.canRetry = false
       this.showFullscreenBtn = false
       if (this.offline === 'true') {
         this.loadOfflineData()
@@ -268,7 +285,7 @@ export default {
         self.pauseIcon = '/common/images/vid_pause_new.png'
         self.pauseLabel = '暂停'
         self.progressWidth = 0
-        self.currentFrame = self.cleanImageUrl(self.pic) || '/common/images/icon.png'
+        self.currentFrame = self.buildStandardCoverUrl(self.pic) || '/common/images/icon.png'
         self.framesReady = true
         self.tryStartPlayback()
       },
@@ -295,9 +312,14 @@ export default {
           self.useFrameMode = false
           self.useTranscodeMode = false
           self.useServerMode = true
-        } else {
+        } else if (data === 'cover') {
           self.useFrameMode = false
           self.useTranscodeMode = false
+          self.useServerMode = false
+        } else {
+          // 未设置播放源时默认转码（仅显示封面容易被误认为坏了）
+          self.useFrameMode = false
+          self.useTranscodeMode = true
           self.useServerMode = false
         }
         storage.get({
@@ -318,7 +340,7 @@ export default {
       },
       fail: function() {
         self.useFrameMode = false
-        self.useTranscodeMode = false
+        self.useTranscodeMode = true
         self.useServerMode = false
         self.transcodeQuality = 'standard'
         self.prepareVideo()
@@ -382,7 +404,7 @@ export default {
     this.aid = d.aid || ''
     this.cid = d.cid || ''
     this.pic = d.pic || this.pic
-    this.currentFrame = this.cleanImageUrl(this.pic) || this.currentFrame
+    this.currentFrame = this.buildStandardCoverUrl(this.pic) || this.currentFrame
     this.applyOwner(d.owner)
     this.applyStat(d.stat)
     this.desc = d.desc || ''
@@ -600,137 +622,162 @@ export default {
       this.showCoverOnly()
     }
   },
+  stopServerPoll() {
+    if (this.serverPollTimer) {
+      clearInterval(this.serverPollTimer)
+      this.serverPollTimer = null
+    }
+    this.serverPollActive = false
+  },
+  serverNoAddrTip() {
+    this.showCoverOnly(true)
+    this.frameInfoText = '未设置服务器地址，请到 设置 → 服务器地址 填写'
+    this.canRetry = false
+    this.showFrameInfo = true
+  },
+  serverFailTip(msg, canRetry) {
+    this.showCoverOnly(true)
+    this.frameInfoText = msg
+    this.canRetry = canRetry === true
+    this.showFrameInfo = true
+  },
+  transcodeFailTip(msg) {
+    this.showCoverOnly(true)
+    this.frameInfoText = msg || '获取转码帧失败，已显示封面（点击重试）'
+    this.canRetry = true
+    this.showFrameInfo = true
+  },
+  retryCurrentMode() {
+    if (!this.canRetry) return
+    this.canRetry = false
+    this.stopServerPoll()
+    this.showFrameInfo = true
+    this.frameInfoText = '加载中...'
+    this.currentFrame = this.buildStandardCoverUrl(this.pic) || '/common/images/icon.png'
+    if (this.offline === 'true' && this.bvid) {
+      this.loadOfflineData()
+      return
+    }
+    this.loadPlaySource()
+  },
   loadServerFrames() {
     var self = this
     storage.get({
       key: 'bili_server_addr',
       success: function(addr) {
-        if (!addr || addr.length < 5) {
-          self.frameInfoText = '请先设置服务器地址'
-          self.showFrameInfo = true
-          self.showCoverOnly()
-          return
-        }
-        self.serverAddr = addr
-        storage.get({
-          key: 'bili_cookie',
-          success: function(cookie) {
-            var url = 'http://' + addr + '/api/frames?bvid=' + self.bvid + '&cid=' + (self.cid || '') + '&cookie=' + (encodeURIComponent(cookie) || '')
-            self.frameInfoText = '正在连接服务器...'
-            self.showFrameInfo = true
-            fetchBridge.fetch({
-              url: url,
-              responseType: 'json',
-              timeout: 30000,
-              success: function(res) {
-                var data = res.data
-                if (typeof data === 'string') {
-                  data = JSON.parse(data)
-                }
-                if (data && data.sessionId) {
-                  self.serverSessionId = data.sessionId
-                  if (data.status === 'ready' && data.frames && data.frames.length > 0) {
-                    self.buildServerFrameList(addr, data.frames)
-                  } else {
-                    self.frameInfoText = '服务器解码中...'
-                    self.pollServerStatus(addr, data.sessionId)
-                  }
-                } else {
-                  self.frameInfoText = '服务器返回异常'
-                  self.showCoverOnly()
-                }
-              },
-              fail: function() {
-                self.frameInfoText = '无法连接服务器'
-                self.showCoverOnly()
-              }
-            })
-          },
-          fail: function() {
-            var url = 'http://' + addr + '/api/frames?bvid=' + self.bvid + '&cid=' + (self.cid || '')
-            self.frameInfoText = '正在连接服务器...'
-            self.showFrameInfo = true
-            fetchBridge.fetch({
-              url: url,
-              responseType: 'json',
-              timeout: 30000,
-              success: function(res) {
-                var data = res.data
-                if (typeof data === 'string') {
-                  data = JSON.parse(data)
-                }
-                if (data && data.sessionId) {
-                  self.serverSessionId = data.sessionId
-                  if (data.status === 'ready' && data.frames && data.frames.length > 0) {
-                    self.buildServerFrameList(addr, data.frames)
-                  } else {
-                    self.frameInfoText = '服务器解码中...'
-                    self.pollServerStatus(addr, data.sessionId)
-                  }
-                } else {
-                  self.frameInfoText = '服务器返回异常'
-                  self.showCoverOnly()
-                }
-              },
-              fail: function() {
-                self.frameInfoText = '无法连接服务器'
-                self.showCoverOnly()
-              }
-            })
-          }
-        })
+        self.startServerRequest(addr)
       },
       fail: function() {
-        self.frameInfoText = '请先设置服务器地址'
-        self.showFrameInfo = true
-        self.showCoverOnly()
+        self.startServerRequest('')
+      }
+    })
+  },
+  startServerRequest(addrRaw) {
+    var self = this
+    var addr = serverutil.normalizeAddr(addrRaw)
+    if (!addr) {
+      this.serverNoAddrTip()
+      return
+    }
+    this.serverAddr = addr
+    this.frameInfoText = '正在连接服务器...'
+    this.showFrameInfo = true
+    this.canRetry = false
+    storage.get({
+      key: 'bili_cookie',
+      success: function(cookie) {
+        self.requestServerFrames(addr, cookie || '')
+      },
+      fail: function() {
+        self.requestServerFrames(addr, '')
+      }
+    })
+  },
+  requestServerFrames(addr, cookie) {
+    var self = this
+    var path = '/api/frames?bvid=' + encodeURIComponent(this.bvid || '') + '&cid=' + encodeURIComponent(this.cid || '')
+    if (cookie && cookie.length > 0) {
+      path = path + '&cookie=' + encodeURIComponent(cookie)
+    }
+    fetchBridge.fetch({
+      url: serverutil.buildUrl(addr, path),
+      responseType: 'json',
+      timeout: 30000,
+      success: function(res) {
+        var data = self.parseJsonData(res.data)
+        if (data && data.error && !data.sessionId) {
+          self.serverFailTip('服务器返回错误: ' + data.error, true)
+          return
+        }
+        if (data && data.sessionId) {
+          self.serverSessionId = data.sessionId
+          if (data.status === 'ready' && data.frames && data.frames.length > 0) {
+            self.buildServerFrameList(addr, data.frames)
+          } else if (data.status === 'error') {
+            self.serverFailTip('服务器解码失败: ' + (data.error || '未知错误'), true)
+          } else {
+            self.frameInfoText = '服务器解码中...'
+            self.showFrameInfo = true
+            self.pollServerStatus(addr, data.sessionId)
+          }
+        } else {
+          self.serverFailTip('服务器返回异常，请检查地址是否正确', true)
+        }
+      },
+      fail: function() {
+        self.serverFailTip('无法连接服务器，请检查地址和网络', true)
       }
     })
   },
   pollServerStatus(addr, sessionId) {
     var self = this
-    if (self.serverPollTimer) {
-      clearInterval(self.serverPollTimer)
-    }
-    self.serverPollAddr = addr
-    self.serverPollSession = sessionId
-    self.serverPollActive = true
+    this.stopServerPoll()
+    this.serverPollAddr = addr
+    this.serverPollSession = sessionId
+    this.serverPollActive = true
     var pollCount = 0
-    self.serverPollTimer = setInterval(function() {
+    var failCount = 0
+    this.serverPollTimer = setInterval(function() {
       pollCount = pollCount + 1
       if (pollCount > 60) {
-        clearInterval(self.serverPollTimer)
-        self.serverPollTimer = null
-        self.serverPollActive = false
-        self.frameInfoText = '服务器解码超时'
-        self.showCoverOnly()
+        self.stopServerPoll()
+        self.serverFailTip('服务器解码超时，点击重试', true)
         return
       }
       fetchBridge.fetch({
-        url: 'http://' + addr + '/api/status/' + sessionId,
+        url: serverutil.buildUrl(addr, '/api/status/' + encodeURIComponent(sessionId)),
         responseType: 'json',
         timeout: 10000,
         success: function(res) {
-          var data = res.data
-          if (typeof data === 'string') {
-            data = JSON.parse(data)
-          }
+          var data = self.parseJsonData(res.data)
           if (data && data.status === 'ready' && data.frames && data.frames.length > 0) {
-            clearInterval(self.serverPollTimer)
-            self.serverPollTimer = null
-            self.serverPollActive = false
+            self.stopServerPoll()
             self.buildServerFrameList(addr, data.frames)
           } else if (data && data.status === 'error') {
-            clearInterval(self.serverPollTimer)
-            self.serverPollTimer = null
-            self.serverPollActive = false
-            self.frameInfoText = '服务器解码失败: ' + (data.error || '未知错误')
-            self.showCoverOnly()
-          } else {
+            self.stopServerPoll()
+            self.serverFailTip('服务器解码失败: ' + (data.error || '未知错误'), true)
+          } else if (data && data.status && data.decodedFrames !== undefined) {
+            failCount = 0
             self.frameInfoText = '服务器解码中... ' + (data.decodedFrames || 0) + '帧'
+            self.showFrameInfo = true
+          } else if (data && data.error) {
+            self.stopServerPoll()
+            self.serverFailTip('服务器错误: ' + data.error, true)
+          } else {
+            failCount = failCount + 1
+            if (failCount >= 3) {
+              self.stopServerPoll()
+              self.serverFailTip('服务器状态异常，点击重试', true)
+            }
           }
         },
-        fail: function() {}
+        fail: function() {
+          failCount = failCount + 1
+          if (failCount >= 3) {
+            self.stopServerPoll()
+            self.serverFailTip('无法连接服务器，请检查地址和网络', true)
+          }
+        }
       })
     }, 3000)
   },
@@ -738,15 +785,20 @@ export default {
     var frameList = []
     var i = 0
     for (i = 0; i < framePaths.length; i++) {
-      frameList.push('http://' + addr + framePaths[i])
+      var frameUrl = serverutil.buildUrl(addr, framePaths[i])
+      if (frameUrl) {
+        frameList.push(frameUrl)
+      }
     }
     if (frameList.length === 0) {
-      this.showCoverOnly()
+      this.serverFailTip('服务器没有返回画面帧', true)
       return
     }
+    this.stopServerPoll()
     this.frameList = frameList
     this.frameInfoText = '服务器 ' + frameList.length + ' 帧'
     this.showFrameInfo = true
+    this.canRetry = false
     this.showProgressBar = true
     this.showPauseBtn = true
     this.isPaused = false
@@ -786,7 +838,7 @@ export default {
     if (this.spriteUrls.length > 0) {
       this.buildTranscodeFrames()
     } else {
-      this.showCoverOnly()
+      this.transcodeFailTip('没有可用的转码帧，已显示封面（点击重试）')
     }
   },
   fetchVideoShot(cacheKey) {
@@ -830,10 +882,10 @@ export default {
             return
           }
         }
-        self.showCoverOnly()
+        self.transcodeFailTip('未获取到转码帧，已显示封面（点击重试）')
       },
       fail: function() {
-        self.showCoverOnly()
+        self.transcodeFailTip('获取转码帧失败，已显示封面（点击重试）')
       }
     })
   },
@@ -877,7 +929,7 @@ export default {
       frameList.push(baseUrl + '@' + x + '-' + y + '-' + cropW + '-' + cropH + qualitySuffix)
     }
     if (frameList.length === 0) {
-      this.showCoverOnly()
+      this.transcodeFailTip('没有可播放的画面帧，已显示封面（点击重试）')
       return
     }
     this.frameList = frameList
@@ -893,7 +945,8 @@ export default {
     this.tryStartPlayback()
   },
 
-  showCoverOnly() {
+  showCoverOnly(keepTip) {
+    this.stopServerPoll()
     var cover = this.buildStandardCoverUrl(this.pic)
     if (cover) {
       this.currentFrame = cover
@@ -907,7 +960,10 @@ export default {
     this.frameProgressTick = 0
     this.showProgressBar = false
     this.showFullscreenBtn = false
-    this.showFrameInfo = false
+    this.showFrameInfo = keepTip === true
+    if (keepTip !== true) {
+      this.canRetry = false
+    }
     this.isPaused = false
     this.progressWidth = 0
   },
@@ -1797,11 +1853,7 @@ export default {
     // 停止帧播放定时器
     this.stopFrameTimer()
     // 停止服务器轮询定时器
-    if (this.serverPollTimer) {
-      clearInterval(this.serverPollTimer)
-      this.serverPollTimer = null
-    }
-    this.serverPollActive = false
+    this.stopServerPoll()
     this.clearRetryTimers()
     // 清空所有帧数据
     this.frameList = []
@@ -1813,6 +1865,7 @@ export default {
     this.showProgressBar = false
     this.showFullscreenBtn = false
     this.showFrameInfo = false
+    this.canRetry = false
     this.progressWidth = 0
     this.spriteUrls = []
     this.indexList = []

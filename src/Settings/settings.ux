@@ -38,6 +38,7 @@
     <div class="setting-card" onclick="editServerAddr" if="{{playSource === 'server'}}">
       <image class="row-icon-img" src="/common/images/settings_server.jpg" />
       <text class="setting-title">服务器地址</text>
+      <text class="setting-value server-addr-value">{{serverAddrShort}}</text>
       <text class="setting-arrow">›</text>
     </div>
 
@@ -87,6 +88,7 @@ import router from '@system.router'
 import storage from '@system.storage'
 import brightness from '@system.brightness'
 import fetchBridge from '../common/scripts/fetchbridge'
+import serverutil from '../common/scripts/serverutil'
 
 export default {
   private: {
@@ -94,9 +96,10 @@ export default {
     recMode: 'auto',
     recModeName: '自动',
     recModeNum: '3',
-    playSource: 'cover',
-    playSourceName: '封面',
+    playSource: 'transcode',
+    playSourceName: '转码',
     serverAddr: '',
+    serverAddrShort: '未设置',
     transcodeQuality: 'standard',
     transcodeQualityName: '标准',
     bridgeStatusName: '关闭',
@@ -120,25 +123,8 @@ export default {
         self.updateRecMode()
       }
     })
-    storage.get({
-      key: 'bili_playsource',
-      success: function(data) {
-        if (data === 'transcode') {
-          self.playSource = 'transcode'
-          self.playSourceName = '转码'
-        } else if (data === 'server') {
-          self.playSource = 'server'
-          self.playSourceName = '服务器（不能使用）'
-        } else {
-          self.playSource = 'cover'
-          self.playSourceName = '封面'
-        }
-      },
-      fail: function() {
-        self.playSource = 'cover'
-        self.playSourceName = '封面'
-      }
-    })
+    this.loadPlaySource()
+    this.loadServerAddr()
     storage.get({
       key: 'bili_transcode_quality',
       success: function(data) {
@@ -162,6 +148,45 @@ export default {
     this.loadAccountInfo()
     this.updateBridgeStatus()
     this.loadKeepScreenOn()
+    this.loadPlaySource()
+    this.loadServerAddr()
+  },
+  loadPlaySource() {
+    var self = this
+    storage.get({
+      key: 'bili_playsource',
+      success: function(data) {
+        if (data === 'cover') {
+          self.playSource = 'cover'
+          self.playSourceName = '封面'
+        } else if (data === 'server') {
+          self.playSource = 'server'
+          self.playSourceName = '服务器'
+        } else {
+          // 未设置或无法识别时默认转码，与视频页默认保持一致
+          self.playSource = 'transcode'
+          self.playSourceName = '转码'
+        }
+      },
+      fail: function() {
+        self.playSource = 'transcode'
+        self.playSourceName = '转码'
+      }
+    })
+  },
+  loadServerAddr() {
+    var self = this
+    storage.get({
+      key: 'bili_server_addr',
+      success: function(data) {
+        self.serverAddr = data || ''
+        self.serverAddrShort = serverutil.shortAddr(self.serverAddr)
+      },
+      fail: function() {
+        self.serverAddr = ''
+        self.serverAddrShort = '未设置'
+      }
+    })
   },
   updateBridgeStatus() {
     var s = fetchBridge.getStatus()
@@ -246,7 +271,7 @@ export default {
       this.playSourceName = '封面'
     } else if (this.playSource === 'cover') {
       this.playSource = 'server'
-      this.playSourceName = '服务器（不能使用）'
+      this.playSourceName = '服务器'
     } else {
       this.playSource = 'transcode'
       this.playSourceName = '转码'
@@ -254,14 +279,6 @@ export default {
     storage.set({ key: 'bili_playsource', value: this.playSource })
   },
   editServerAddr() {
-    var self = this
-    storage.get({
-      key: 'bili_server_addr',
-      success: function(data) {
-        self.serverAddr = data || ''
-      },
-      fail: function() {}
-    })
     router.push({ uri: '/serverconfig' })
   },
   updateTranscodeQuality() {
@@ -510,6 +527,14 @@ export default {
   color: #ffffff;
   font-size: 26px;
   font-weight: bold;
+}
+.server-addr-value {
+  font-size: 12px;
+  color: rgba(255,255,255,0.65);
+  max-width: 120px;
+  lines: 1;
+  text-overflow: ellipsis;
+  margin-right: 4px;
 }
 .setting-arrow {
   color: rgba(255,255,255,0.5);

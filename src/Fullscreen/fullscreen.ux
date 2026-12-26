@@ -5,6 +5,11 @@
       <image class="frame-preload" src="{{preloadFrame1}}" if="{{preloadFrame1}}" />
       <image class="frame-preload" src="{{preloadFrame2}}" if="{{preloadFrame2}}" />
       <image class="frame-preload" src="{{preloadFrame3}}" if="{{preloadFrame3}}" />
+      <text class="dbg-text" if="{{showDbg && dbg}}">{{dbg}}</text>
+      <div class="player-hint" if="{{showHint}}">
+        <text class="player-hint-text">{{hintText}}</text>
+        <text class="player-hint-retry" if="{{hintRetry}}" onclick="retryLoad">重试</text>
+      </div>
       <div class="danmaku-layer" if="{{showDanmaku}}">
         <text class="dm-item" for="{{item in activeDanmaku}}" style="left: {{item.left}}px; top: {{item.top}}px;">{{item.text}}</text>
       </div>
@@ -67,6 +72,7 @@ import storage from '@system.storage'
 import brightness from '@system.brightness'
 import fetchBridge from '../common/scripts/fetchbridge'
 import cache from '../common/scripts/cachestore'
+import serverutil from '../common/scripts/serverutil'
 
 export default {
   private: {
@@ -133,17 +139,31 @@ export default {
     serverPollActive: false,
     retryTimers: [],
     cacheBypass: false,
-    immersiveMode: false
+    immersiveMode: false,
+    showDbg: false,
+    dbg: '',
+    hintText: '',
+    showHint: false,
+    hintRetry: false
   },
   onInit() {
     this.bvid = this.bvid || ''
     this.cid = this.cid || ''
     this.title = this.title || ''
     this.pic = this.pic || '/common/images/icon.png'
-    this.currentFrame = this.cleanImageUrl(this.pic) || '/common/images/icon.png'
+    var cachedView = cache.peek('view_' + this.bvid)
+    if (cachedView && cachedView.pic) {
+      this.pic = cachedView.pic
+    }
+    this.currentFrame = this.smallCover(this.pic) || '/common/images/icon.png'
+    this.showHint = true
+    this.hintText = '加载中...'
+    this.hintRetry = false
+    this.dbg = 'init b' + (this.bvid ? '1' : '0') + 'c' + (this.cid ? '1' : '0')
     this.loadDanmakuState()
     this.loadTranscodeQuality()
-    if (this.serverMode === true && this.serverAddr && this.bvid) {
+    if ((this.serverMode === true || this.serverMode === 'true') && this.bvid) {
+      this.serverMode = true
       this.loadServerFrames()
     } else if (this.offline === 'true' && this.bvid) {
       this.loadOfflineFrames()
@@ -151,6 +171,8 @@ export default {
       this.loadVideoShot()
     } else if (this.bvid) {
       this.loadCidThenShot()
+    } else {
+      this.showHint('缺少视频信息，无法加载画面', false)
     }
   },
   onReady() {
@@ -201,6 +223,7 @@ export default {
     })
   },
   tryStartPlayback() {
+    this.dbg = this.dbg + ' t' + (this.pageReady ? '1' : '0') + (this.framesReady ? '1' : '0')
     if (this.pageReady && this.framesReady && this.frameList.length > 0) {
       this.framesReady = false
       this.startPlayback()
@@ -301,6 +324,14 @@ export default {
     }
     return url
   },
+  smallCover(url) {
+    var cover = this.cleanImageUrl(url)
+    if (!cover) return ''
+    if (cover.indexOf('hdslb.com') > 0 || cover.indexOf('biliimg.com') > 0) {
+      return cover + '@336w_189h_1e_1c.jpg'
+    }
+    return cover
+  },
   parseJsonData(data) {
     if (typeof data !== 'string') {
       return data
@@ -317,9 +348,11 @@ export default {
     if (!this.cacheBypass) {
       cache.get(cacheKey, function(cached) {
         if (cached && cached.cid) {
+          self.dbg = self.dbg + ' vc'
           self.applyViewData(cached)
           return
         }
+        self.dbg = self.dbg + ' vm'
         self.fetchViewThenShot(cacheKey)
       })
       return
@@ -329,17 +362,20 @@ export default {
   applyViewData(data) {
     if (!data) return
     this.cid = data.cid ? '' + data.cid : ''
+    this.dbg = this.dbg + ' c' + (this.cid ? '1' : '0')
     this.aid = data.aid ? '' + data.aid : ''
     this.videoDuration = data.duration || 0
     if (data.pic) {
       this.pic = data.pic
-      this.currentFrame = this.cleanImageUrl(this.pic)
+      this.currentFrame = this.smallCover(this.pic)
     }
     if (!this.title && data.title) {
       this.title = data.title
     }
     if (this.cid) {
       this.loadVideoShot()
+    } else {
+      this.showHint('未获取到视频信息，请点击重试', true)
     }
   },
   fetchViewThenShot(cacheKey) {
@@ -349,6 +385,7 @@ export default {
       responseType: 'json',
       success: function(res) {
         var data = self.parseJsonData(res.data)
+        self.dbg = self.dbg + ' v' + (data && data.code !== undefined ? data.code : '?')
         if (data && data.data) {
           var d = data.data
           var compact = {
@@ -363,93 +400,167 @@ export default {
             }
           self.applyViewData(compact)
           cache.set(cacheKey, compact, 10 * 60 * 1000)
+        } else {
+          self.showHint('获取视频信息失败，请点击重试', true)
         }
       },
-      fail: function() {}
+      fail: function() {
+        self.dbg = self.dbg + ' vX'
+        self.showHint('获取视频信息失败，请点击重试', true)
+      }
     })
+  },
+  showHint(text, canRetry) {
+    this.hintText = text || ''
+    this.hintRetry = canRetry === true
+    this.showHint = true
+  },
+  hideHint() {
+    this.showHint = false
+    this.hintRetry = false
+  },
+  stopServerPoll() {
+    if (this.serverPollTimer) {
+      clearInterval(this.serverPollTimer)
+      this.serverPollTimer = null
+    }
+    this.serverPollActive = false
+  },
+  retryLoad() {
+    this.stopServerPoll()
+    this.framesReady = false
+    this.frameList = []
+    this.currentFrame = this.smallCover(this.pic) || '/common/images/icon.png'
+    this.showHint('加载中...', false)
+    if (this.serverMode === true || this.serverMode === 'true') {
+      this.serverMode = true
+      this.loadServerFrames()
+    } else if (this.offline === 'true' && this.bvid) {
+      this.loadOfflineFrames()
+    } else if (this.cid) {
+      this.loadVideoShot()
+    } else if (this.bvid) {
+      this.loadCidThenShot()
+    }
   },
   loadServerFrames() {
     var self = this
-    var addr = this.serverAddr
+    if (this.serverAddr) {
+      this.startServerRequest(this.serverAddr)
+      return
+    }
+    storage.get({
+      key: 'bili_server_addr',
+      success: function(addr) {
+        self.startServerRequest(addr)
+      },
+      fail: function() {
+        self.startServerRequest('')
+      }
+    })
+  },
+  startServerRequest(addrRaw) {
+    var self = this
+    var addr = serverutil.normalizeAddr(addrRaw)
+    if (!addr) {
+      this.showHint('未设置服务器地址，请到 设置 → 服务器地址 填写', false)
+      return
+    }
+    this.serverAddr = addr
+    this.showHint('正在连接服务器...', false)
     storage.get({
       key: 'bili_cookie',
       success: function(cookie) {
-        var url = 'http://' + addr + '/api/frames?bvid=' + self.bvid + '&cid=' + (self.cid || '') + '&cookie=' + (encodeURIComponent(cookie) || '')
-        fetchBridge.fetch({
-          url: url,
-          responseType: 'json',
-          timeout: 30000,
-          success: function(res) {
-            var data = self.parseJsonData(res.data)
-            if (data && data.sessionId) {
-              self.serverSessionId = data.sessionId
-              if (data.status === 'ready' && data.frames && data.frames.length > 0) {
-                self.buildServerFrameList(addr, data.frames)
-              } else {
-                self.pollServerStatus(addr, data.sessionId)
-              }
-            }
-          },
-          fail: function() {}
-        })
+        self.requestServerFrames(addr, cookie || '')
       },
       fail: function() {
-        var url = 'http://' + addr + '/api/frames?bvid=' + self.bvid + '&cid=' + (self.cid || '')
-        fetchBridge.fetch({
-          url: url,
-          responseType: 'json',
-          timeout: 30000,
-          success: function(res) {
-            var data = self.parseJsonData(res.data)
-            if (data && data.sessionId) {
-              self.serverSessionId = data.sessionId
-              if (data.status === 'ready' && data.frames && data.frames.length > 0) {
-                self.buildServerFrameList(addr, data.frames)
-              } else {
-                self.pollServerStatus(addr, data.sessionId)
-              }
-            }
-          },
-          fail: function() {}
-        })
+        self.requestServerFrames(addr, '')
+      }
+    })
+  },
+  requestServerFrames(addr, cookie) {
+    var self = this
+    var path = '/api/frames?bvid=' + encodeURIComponent(this.bvid || '') + '&cid=' + encodeURIComponent(this.cid || '')
+    if (cookie && cookie.length > 0) {
+      path = path + '&cookie=' + encodeURIComponent(cookie)
+    }
+    fetchBridge.fetch({
+      url: serverutil.buildUrl(addr, path),
+      responseType: 'json',
+      timeout: 30000,
+      success: function(res) {
+        var data = self.parseJsonData(res.data)
+        if (data && data.error && !data.sessionId) {
+          self.showHint('服务器返回错误: ' + data.error, true)
+          return
+        }
+        if (data && data.sessionId) {
+          self.serverSessionId = data.sessionId
+          if (data.status === 'ready' && data.frames && data.frames.length > 0) {
+            self.buildServerFrameList(addr, data.frames)
+          } else if (data.status === 'error') {
+            self.showHint('服务器解码失败: ' + (data.error || '未知错误'), true)
+          } else {
+            self.showHint('服务器解码中...', false)
+            self.pollServerStatus(addr, data.sessionId)
+          }
+        } else {
+          self.showHint('服务器返回异常，请检查地址是否正确', true)
+        }
+      },
+      fail: function() {
+        self.showHint('无法连接服务器，请检查地址和网络', true)
       }
     })
   },
   pollServerStatus(addr, sessionId) {
     var self = this
-    if (self.serverPollTimer) {
-      clearInterval(self.serverPollTimer)
-    }
-    self.serverPollAddr = addr
-    self.serverPollSession = sessionId
-    self.serverPollActive = true
+    this.stopServerPoll()
+    this.serverPollAddr = addr
+    this.serverPollSession = sessionId
+    this.serverPollActive = true
     var pollCount = 0
-    self.serverPollTimer = setInterval(function() {
+    var failCount = 0
+    this.serverPollTimer = setInterval(function() {
       pollCount = pollCount + 1
       if (pollCount > 60) {
-        clearInterval(self.serverPollTimer)
-        self.serverPollTimer = null
-        self.serverPollActive = false
+        self.stopServerPoll()
+        self.showHint('服务器解码超时，请点击重试', true)
         return
       }
       fetchBridge.fetch({
-        url: 'http://' + addr + '/api/status/' + sessionId,
+        url: serverutil.buildUrl(addr, '/api/status/' + encodeURIComponent(sessionId)),
         responseType: 'json',
         timeout: 10000,
         success: function(res) {
           var data = self.parseJsonData(res.data)
           if (data && data.status === 'ready' && data.frames && data.frames.length > 0) {
-            clearInterval(self.serverPollTimer)
-            self.serverPollTimer = null
-            self.serverPollActive = false
+            self.stopServerPoll()
             self.buildServerFrameList(addr, data.frames)
           } else if (data && data.status === 'error') {
-            clearInterval(self.serverPollTimer)
-            self.serverPollTimer = null
-            self.serverPollActive = false
+            self.stopServerPoll()
+            self.showHint('服务器解码失败: ' + (data.error || '未知错误'), true)
+          } else if (data && data.status && data.decodedFrames !== undefined) {
+            failCount = 0
+            self.showHint('服务器解码中... ' + (data.decodedFrames || 0) + '帧', false)
+          } else if (data && data.error) {
+            self.stopServerPoll()
+            self.showHint('服务器错误: ' + data.error, true)
+          } else {
+            failCount = failCount + 1
+            if (failCount >= 3) {
+              self.stopServerPoll()
+              self.showHint('服务器状态异常，请点击重试', true)
+            }
           }
         },
-        fail: function() {}
+        fail: function() {
+          failCount = failCount + 1
+          if (failCount >= 3) {
+            self.stopServerPoll()
+            self.showHint('无法连接服务器，请检查地址和网络', true)
+          }
+        }
       })
     }, 3000)
   },
@@ -457,11 +568,16 @@ export default {
     var frameList = []
     var i = 0
     for (i = 0; i < framePaths.length; i++) {
-      frameList.push('http://' + addr + framePaths[i])
+      var frameUrl = serverutil.buildUrl(addr, framePaths[i])
+      if (frameUrl) {
+        frameList.push(frameUrl)
+      }
     }
     if (frameList.length === 0) {
+      this.showHint('服务器没有返回画面帧', true)
       return
     }
+    this.stopServerPoll()
     this.frameList = frameList
     this.framesReady = true
     this.tryStartPlayback()
@@ -473,9 +589,11 @@ export default {
     if (!this.cacheBypass) {
       cache.get(cacheKey, function(cached) {
         if (cached && cached.urls && cached.urls.length > 0) {
+          self.dbg = self.dbg + ' sc'
           self.applyShotData(cached)
           return
         }
+        self.dbg = self.dbg + ' sm'
         self.fetchVideoShot(cacheKey)
       })
       return
@@ -492,6 +610,8 @@ export default {
     this.indexList = d.indexList || []
     if (this.spriteUrls.length > 0) {
       this.buildFrames()
+    } else {
+      this.showHint('没有可用的视频帧，已显示封面', true)
     }
   },
   fetchVideoShot(cacheKey) {
@@ -502,6 +622,7 @@ export default {
       timeout: 15000,
       success: function(res) {
         var data = self.parseJsonData(res.data)
+        self.dbg = self.dbg + ' s' + (data && data.code !== undefined ? data.code : '?')
         if (data && data.code === 0 && data.data) {
           var d = data.data
           var urls = []
@@ -526,13 +647,21 @@ export default {
               urls: urls,
               indexList: indexArr
             }
+            self.dbg = self.dbg + ' u' + urls.length
             self.applyShotData(shot)
             cache.set(cacheKey, shot, 30 * 60 * 1000)
             return
           }
+          self.dbg = self.dbg + ' u0'
+          self.showHint('未获取到视频帧，已显示封面', true)
+        } else {
+          self.showHint('获取视频帧失败，已显示封面', true)
         }
       },
-      fail: function() {}
+      fail: function() {
+        self.dbg = self.dbg + ' sX'
+        self.showHint('获取视频帧失败，已显示封面', true)
+      }
     })
   },
   buildFrames() {
@@ -569,10 +698,13 @@ export default {
       frameList.push(baseUrl + '@' + x + '-' + y + '-' + cropW + '-' + cropH + qualitySuffix)
     }
     if (frameList.length === 0) {
+      this.dbg = this.dbg + ' f0'
+      this.showHint('没有可播放的画面帧，请点击重试', true)
       return
     }
     this.frameList = frameList
     this.framesReady = true
+    this.dbg = this.dbg + ' f' + frameList.length
     this.tryStartPlayback()
   },
   getSpeedInterval(base) {
@@ -975,6 +1107,7 @@ export default {
   },
   startPlayback() {
     if (this.frameList.length === 0) return
+    this.hideHint()
     this.stopFrameTimer()
     this.frameIndex = 0
     this.playCount = 0
@@ -982,6 +1115,7 @@ export default {
     this.frameProgressTick = 0
     this.pauseIcon = '/common/images/vid_pause_new.png'
     this.pauseLabel = '暂停'
+    this.dbg = this.dbg + ' P'
     this.currentFrame = this.frameList[0]
     this.updateProgress()
     this.updatePreloadFrames()
@@ -1331,11 +1465,7 @@ export default {
   fullCleanup() {
     this.stopFrameTimer()
     this.stopDanmakuScroll()
-    if (this.serverPollTimer) {
-      clearInterval(this.serverPollTimer)
-      this.serverPollTimer = null
-    }
-    this.serverPollActive = false
+    this.stopServerPoll()
     this.clearRetryTimers()
     this.frameList = []
     this.frameIndex = 0
@@ -1361,6 +1491,8 @@ export default {
     this.framesReady = false
     this.pageReady = false
     this.currentFrame = '/common/images/icon.png'
+    this.showHint = false
+    this.hintRetry = false
   },
   onDestroy() {
     this.fullCleanup()
@@ -1386,6 +1518,43 @@ export default {
 .player-img {
   width: 336px;
   height: 189px;
+}
+.dbg-text {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 336px;
+  height: 36px;
+  font-size: 12px;
+  color: #00ff66;
+  background-color: #000000;
+}
+.player-hint {
+  position: absolute;
+  left: 0px;
+  top: 142px;
+  width: 336px;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+}
+.player-hint-text {
+  color: #ffffff;
+  font-size: 11px;
+  background-color: rgba(0,0,0,0.68);
+  border-radius: 10px;
+  padding: 3px 8px;
+}
+.player-hint-retry {
+  color: #fb7299;
+  font-size: 11px;
+  font-weight: bold;
+  background-color: rgba(0,0,0,0.75);
+  border-radius: 10px;
+  padding: 3px 10px;
+  margin-left: 6px;
+  border-width: 1px;
+  border-color: rgba(251,114,153,0.6);
 }
 .frame-preload {
   position: absolute;

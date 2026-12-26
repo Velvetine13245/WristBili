@@ -211,3 +211,83 @@
 - **产物位置说明**：本会话 DSH 沙箱对既有 `G:\projects\wristbili-optimize\dist` 目录没有写入授权（向其中复制/新建文件均被拒绝，且无权重启目录）；新构建的 rpk 已保存到工作区可写目录 `dist-new\com.example.band.bilibili.lite.debug.2.1.0.rpk`。需在本会话临时切换「完全权限」(full access) 后执行：
   `Copy-Item -Force dist-new\com.example.band.bilibili.lite.debug.2.1.0.rpk dist\com.example.band.bilibili.lite.debug.2.1.0.rpk`
   即可把新产物放回 `dist\`。
+
+---
+
+## 服务器模式补全 + 直播关键帧画面 + 默认播放源（2026-12-26 晚 · 第二批）
+
+日期：2026-12-26 晚
+
+本轮目标：用户要求「服务器功能也一起写了」，同时补齐直播画面与进入视频/全屏页的加载体验。**服务器仍是可选功能，普通用户只安装手环应用即可使用，默认档位不依赖任何外部服务器。**
+
+### 1. 服务器模式整条链路
+
+#### 接口核对结论
+
+逐项核对了 `server/video-frame-server.js` 与 `src/Video/video.ux`、`src/Fullscreen/fullscreen.ux` 的调用：
+
+| 接口 | 服务端返回 | 手环端使用 | 本轮处理 |
+|---|---|---|---|
+| `GET /api/health` | `{ status:'ok', ip, port }` | 设置页测试连接 | 手环端改用 `fetchBridge`，兼容 `status:'ok'` / `code:0`，支持 `http://` / `https://` |
+| `GET /api/frames?bvid=&cid=&cookie=` | `{ sessionId, status:'decoding'\|'ready'\|'error', totalFrames, frames:[路径] }` | 启动解码/轮询 | 手环端补齐 `status:'error'`、`{error:...}`、无 `sessionId` 等失败分支；地址支持 `http://` / `https://` 与不带协议的 `IP:端口` |
+| `GET /api/status/:sessionId` | `{ sessionId, status, totalFrames, decodedFrames, frames, error }` | 轮询状态 | 手环端安全解析 JSON；连续 3 次失败或 60 次超时即停止轮询并提示重试，不再出现 3 分钟无反馈卡死 |
+| `GET /api/frame/:sessionId/:index` | JPEG 图片 | 拼成帧 URL 播放 | 手环端用 `baseUrl + 路径` 正确拼接（支持 http/https）；服务端增加 session 校验，避免任意路径读取 |
+
+#### 改动文件与修法
+
+| 文件 | 改动 | 原因 |
+|---|---|---|
+| `src/common/scripts/serverutil.js`（新增） | 提供 `normalizeAddr` / `buildUrl` / `parseJson` / `shortAddr`：空地址、去尾部 `/`、无协议默认 `http://`、已有 `http://` / `https://` 保持原样、路径自动补 `/` | 原视频页/全屏页/设置页都硬编码 `'http://' + addr`，用户填 Render 的 `https://` 地址会拼成 `http://https://...`，必然连不上 |
+| `src/ServerConfig/serverconfig.ux` | 增加「清空」按钮；保存时规范化地址；测试连接改用 `fetchBridge` + `serverutil`，明确显示成功/失败原因；空地址提示；更新使用说明（Node+ffmpeg、可选功能、http/https） | 满足「能填地址（含清空/编辑）、测试连接」；原实现只支持 http 且失败提示笼统 |
+| `src/Settings/settings.ux` | 播放源显示名改为「转码 / 封面 / 服务器」（去掉「不能使用」）；服务器地址行显示当前地址摘要；`onShow` 重读播放源与地址；未设置时默认显示「转码」 | 服务器功能已可用；默认档位与视频页保持一致 |
+| `src/Video/video.ux` | 服务器模式：`startServerRequest / requestServerFrames / pollServerStatus / buildServerFrameList` 重写，支持 http/https、安全 JSON 解析、错误提示与点击重试；新增 `showCoverOnly(keepTip)` 保留提示条（原来 `showCoverOnly()` 会把错误提示一起隐藏）；新增 `stopServerPoll`；转码失败也给出提示与重试；加载时先用缓存封面/占位封面 + 「加载中...」 | 修复提示被隐藏、https 地址无法连接、JSON 解析异常、轮询失败无提示/不停止等问题 |
+| `src/Fullscreen/fullscreen.ux` | 同样重写服务器模式；新增 `showHint / hideHint / retryLoad` 与播放器内提示条（加载中、未设置地址、无法连接、服务器错误、解码超时、解码失败、无帧等），失败可点「重试」；播放开始自动隐藏提示；全屏失败回退小尺寸封面；保留 `showDbg: false` 隐藏调试叠字 | 原全屏页服务器失败完全无提示、无重试；`showDbg` 默认 false 保持隐藏 |
+| `server/video-frame-server.js` | `httpGet` 按 URL 协议选择 `http`/`https`；DASH 改为选最低码率流；解码前先确认 session 存在；ffmpeg 结束时要求至少有 1 帧生成才标记 ready，错误信息附带生成帧数；同 cid 解码中会话复用避免重复起 ffmpeg；`/api/frame` 校验 session 存在且合法 | 修复潜在协议/空结果/重复解码/路径读取问题 |
+
+### 2. 服务器用法（`server/video-frame-server.js`）
+
+**可选功能，默认转码不需要它。**
+
+服务端要求：Node.js 18+、`ffmpeg` 在 PATH 中可执行；无 npm 依赖。
+
+```bash
+cd server
+node video-frame-server.js
+```
+
+- 默认监听 `0.0.0.0:3000`。
+- 环境变量：`PORT`（默认 3000）、`FRAME_RATE`（默认 2，每秒帧数）、`MAX_FRAMES`（默认 600）。
+- 健康检查：`GET /api/health` 返回 `{ status:'ok', ip, port }`。
+- 手环端：设置 → 播放源 → 服务器 → 服务器地址，填 `局域网IP:3000` 或 `https://你的域名`（支持 `http://`/`https://`，不写协议默认 `http://`），点「测试连接」成功后打开视频/全屏即可。需要清空地址时点「清空」。
+- `server/DEPLOY.md` 已补充本机/局域网快速启动、环境变量表、HTTPS 地址填写说明。
+
+### 3. 直播画面（`src/Live/live.ux`）
+
+- 研究 B 站直播接口可用于轮播的图源：`room/v1/Room/get_info` 的 `keyframe`（直播间关键帧，B 站网页端悬浮预览用）与 `user_cover`（直播间封面）。`keyframe` 是 B 站侧定时生成的快照 URL（实测同一直播间 URL 带时间戳，会随 B 站刷新变化），不是逐秒视频流；B 站没有开放无需解码/外部服务的逐帧直播截图接口。
+- 实现：使用应用自身 `fetchBridge`（未启网桥时退化为 `@system.fetch`）每 8 秒（未开播时 15 秒）轮询 `get_info`；直播中且拿到 `keyframe` 时显示关键帧，URL 变化自动切换到新画面；拿不到/失败/下播回退直播封面。封面上有提示标签、「看画面/看封面」切换与「重试」按钮；保留原有「前往直播间」「手机上看」两个按钮，不依赖任何外部图片服务。
+- 定时器：`pollTimer`、`retryTimer` 在 `onHide` 停止/清理，`onShow` 恢复，`onDestroy` 清理。
+- 局限：单应用内无法解码 RTMP/FLV/HLS 直播流，所以不能做到平滑实时播放；关键帧刷新频率由 B 站决定（通常数十秒到数分钟级）。备选方案：用现有按钮在手机/手环浏览器打开直播间，或后续在可选的 `server/` 里增加 ffmpeg 定时截帧接口（本轮按「不依赖外部服务器」要求未做）。
+
+### 4. 默认播放源与加载体验
+
+| 文件 | 改动 | 原因 |
+|---|---|---|
+| `src/Video/video.ux` | `loadPlaySource` 未设置/未知 `bili_playsource` 时默认 `transcode`（`fail` 分支同样）；用户手动存 `cover` 仍走纯封面；`onInit` 先用 `cache.peek('view_<bvid>')` 同步拿封面/标题，再显示小尺寸占位封面与「加载中...」 | 原来未设置时走 `cover` 只显示静态封面，容易被误认为坏了；默认转码后首屏有帧可播 |
+| `src/Fullscreen/fullscreen.ux` | 进入即用小封面占位 + 加载提示；`cache.peek('view_<bvid>')` 同步取封面；优先 `view_<bvid>` / `shot_<cid>` 缓存；播放开始隐藏提示；转码/信息获取失败有提示与重试 | 缩短空白等待，失败不再无声 |
+| `src/Settings/settings.ux` | 未设置时播放源显示「转码」，与视频页实际默认一致 | 避免设置页显示与实际默认矛盾 |
+
+帧率说明：videoshot 接口一部片约 100 帧是 B 站接口限制；单应用内没有不引入外部服务/不删功能的可行提帧方式，本轮保留原有播放、倍速、预加载逻辑，未删功能。
+
+### 5. 构建与验证
+
+- 构建命令（工作区内同源镜像目录执行，原因同上一节：aiot 固定向 `../.temp_<项目名>` 写入，而 `G:\projects` 上级目录不在可写范围）：
+  `& G:\node\node.exe node_modules\aiot-toolkit\lib\bin.js build`
+- 构建结果：`build success`，新产物 `com.example.band.bilibili.lite.debug.2.1.0.rpk`，大小 **1,281,122 字节**（旧产物 1,264,796 字节）。已复制到 `dist-new\com.example.band.bilibili.lite.debug.2.1.0.rpk`。
+- 本会话仍受同样的 DSH 沙箱限制：既有 `dist\` 目录由上一轮环境创建，手环侧工具对其中写入/覆盖/改名均被拒绝（`Permission denied`），因此**无法在本会话直接覆盖 `dist\com.example.band.bilibili.lite.debug.2.1.0.rpk`**。请切到「完全权限」后执行一次：
+  `Copy-Item -Force dist-new\com.example.band.bilibili.lite.debug.2.1.0.rpk dist\com.example.band.bilibili.lite.debug.2.1.0.rpk`
+- 静态/接口验证：
+  - `node --check server/video-frame-server.js` 通过。
+  - 实际启动服务器（PORT=3999）：`/api/health` 返回 `status=ok`；`/api/frames` 缺参数返回 HTTP 400；`/api/frame/notexist/1`、`/api/status/nope` 返回 HTTP 404。
+  - `serverutil.js` Node 单测通过（地址规范化、http/https、路径拼接、安全 JSON 解析、摘要）。
+  - `aiot-toolkit` 构建通过，仅有既有未使用变量警告，无本轮新增语法/模板错误。
+- **未做**：真机回归测试（手环端服务器连接、直播关键帧显示/切换、默认转码首屏体验需真机验收）。

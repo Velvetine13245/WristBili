@@ -1,5 +1,41 @@
 # WristBili 服务器部署指南（Render.com 免费版）
 
+> 服务器模式是**可选功能**：普通用户只安装 WristBili 手环应用即可使用，默认转码模式不依赖服务器。
+> 只有想获得更高画质/更多帧的用户才需要自行部署本文档中的服务。
+
+## 本机 / 局域网快速启动（Node + ffmpeg）
+
+系统需要安装 **Node.js 18+** 和 **ffmpeg**（需在 PATH 中可执行），无其他 npm 依赖：
+
+```bash
+cd server
+node video-frame-server.js
+```
+
+默认监听 `0.0.0.0:3000`，可通过环境变量调整：
+
+| 环境变量 | 默认值 | 说明 |
+|---|---:|---|
+| `PORT` | `3000` | HTTP 监听端口 |
+| `FRAME_RATE` | `2` | 每秒抽取帧数（越大越流畅，解码/存储压力越大） |
+| `MAX_FRAMES` | `600` | 单次会话最多帧数 |
+
+验证服务是否启动：
+
+```bash
+curl http://127.0.0.1:3000/api/health
+# {"status":"ok","ip":"...","port":3000}
+```
+
+手环端设置：
+
+1. 打开 WristBili → 设置 → 播放源，切换到“服务器”
+2. 点击“服务器地址”，填写 `电脑局域网IP:3000`（如 `192.168.1.100:3000`）或 `https://你的域名`（支持 `http://` / `https://`；不写协议默认 `http://`）
+3. 点“测试连接”，显示连接成功；需要清空地址时点“清空”
+4. 打开视频或全屏页，手环会请求 `/api/frames` 并轮询 `/api/status/:sessionId`，解码完成后逐帧播放
+
+注意：手环与服务器需网络互通；局域网使用 http 即可，公网 HTTPS 部署请填写完整 `https://` 地址。
+
 ## Render.com 免费资源
 
 Render.com 提供 [$TRAE_REF](https://render.com/docs/free.md) 永久免费的 Web 服务：
@@ -69,8 +105,8 @@ cd server
 
 1. 在手环上打开 WristBili
 2. **设置 → 播放源** → 切换到"服务器"
-3. **设置 → 服务器地址** → 填入 Render 地址（不含 `https://`）
-   - 如：`wristbili-frame-server.onrender.com`
+3. **设置 → 服务器地址** → 填入 Render 地址（建议填写完整 `https://` 地址）
+   - 如：`https://wristbili-frame-server.onrender.com`
 4. 点击"测试连接"，显示"连接成功"即可
 5. 打开视频，服务器自动解码视频为帧并发送到手环
 
